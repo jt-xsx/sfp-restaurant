@@ -1,0 +1,14 @@
+## 复制为 local.properties 后填写。本文件只是模板，local.properties 不会进仓库。
+
+## Android SDK 路径
+sdk.dir=/path/to/Android/Sdk
+
+## 自己的云端厨房地址（含访问参数）。留空则安装后在 App 内手填。
+## 模拟器访问宿主机用 10.0.2.2；真机填局域网 IP 或自己部署的公网地址。
+cloud.server=http://10.0.2.2:3000
+
+## release 签名（不填则 assembleRelease 输出未签名包）
+# keystore.file=keystore/my.jks
+# keystore.storePassword=changeit
+# keystore.keyAlias=mykey
+# keystore.keyPassword=changeit

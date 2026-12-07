@@ -1,0 +1,37 @@
+# —— 私有配置：绝不入库 ——
+local.properties
+keystore/
+*.jks
+*.keystore
+*.p12
+.env
+.env.*
+
+# 云端运行时数据（可能有真实订单 / 房间码）
+server/data/
+
+# 构建产物
+build/
+.gradle/
+.kotlin/
+.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+dist/
+captures/
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# 系统
+.DS_Store
+Thumbs.db
+
+# 调试残留（uiautomator dump / 临时截图）
+u.xml
+ui*.xml
+*.log

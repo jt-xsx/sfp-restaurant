@@ -1,0 +1,10 @@
+{
+  "name": "chef-foodie-server",
+  "version": "1.0.0",
+  "private": true,
+  "description": "sfp餐馆 云端厨房服务",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  }
+}

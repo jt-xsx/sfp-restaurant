@@ -1,0 +1,90 @@
+package com.cheffoodie.app.data
+
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioTrack
+import kotlin.math.PI
+import kotlin.math.exp
+import kotlin.math.sin
+
+/**
+ * 全部音效由代码合成（正弦波 + 指数衰减包络），不依赖任何音频文件。
+ * 三种事件音：
+ *  - CHIME   下单成功：A5 → D6，温柔双音，厨师端听
+ *  - ACCEPT  接单：C6-E6-G6 上行琶音，吃货端听
+ *  - REJECT  拒单：A4 → E4 下行两音
+ */
+object Sound {
+
+    enum class Cue { CHIME, ACCEPT, REJECT, TAP }
+
+    private const val RATE = 44100
+    private val cache = HashMap<Cue, ShortArray>()
+
+    private fun tone(freq: Double, ms: Int, amp: Double, decay: Double = 5.0): ShortArray {
+        val n = RATE * ms / 1000
+        val out = ShortArray(n)
+        for (i in 0 until n) {
+            val t = i.toDouble() / RATE
+            val env = exp(-decay * t) * (1 - exp(-600.0 * t))  // 快速起音 + 指数衰减
+            val s = sin(2 * PI * freq * t) * 0.75 + sin(4 * PI * freq * t) * 0.18
+            out[i] = (s * env * amp * Short.MAX_VALUE).toInt().coerceIn(-32767, 32767).toShort()
+        }
+        return out
+    }
+
+    private fun join(vararg parts: ShortArray): ShortArray {
+        val total = parts.sumOf { it.size }
+        val out = ShortArray(total)
+        var p = 0
+        parts.forEach { a -> a.copyInto(out, p); p += a.size }
+        return out
+    }
+
+    private fun render(cue: Cue): ShortArray = when (cue) {
+        Cue.CHIME -> join(tone(880.0, 150, 0.55, 6.0), tone(1174.7, 460, 0.5, 3.6))
+        Cue.ACCEPT -> join(
+            tone(1046.5, 90, 0.42, 7.0),
+            tone(1318.5, 90, 0.45, 7.0),
+            tone(1568.0, 380, 0.5, 3.2)
+        )
+        Cue.REJECT -> join(tone(440.0, 170, 0.45, 5.0), tone(329.6, 420, 0.42, 3.4))
+        Cue.TAP -> tone(1400.0, 45, 0.3, 14.0)
+    }
+
+    fun play(cue: Cue, force: Boolean = true) {
+        if (!force) return
+        runCatching {
+            val pcm = cache.getOrPut(cue) { render(cue) }
+            val track = AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(RATE)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                )
+                .setTransferMode(AudioTrack.MODE_STATIC)
+                .setBufferSizeInBytes(pcm.size * 2)
+                .build()
+            track.write(pcm, 0, pcm.size)
+            track.setVolume(0.9f)
+            track.play()
+            android.util.Log.d(
+                "ChefSound",
+                "play $cue ok state=${track.playState} samples=${pcm.size}"
+            )
+            // 播放完自动释放
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                runCatching { track.stop(); track.release() }
+            }, (pcm.size * 1000L / RATE) + 300)
+        }.onFailure { android.util.Log.w("ChefSound", "play $cue failed: ${it.message}") }
+    }
+}

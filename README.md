@@ -1,0 +1,164 @@
+# sfp餐馆（SFP Restaurant）
+
+一个「一个做饭、一个点单」的小餐馆 App。同一台手机上可以切角色自娱自乐，两台手机连上同一个云端厨房后就是真的在互相点菜。
+
+Android 端 Kotlin + Jetpack Compose，服务端是零依赖的单文件 Node 服务。UI 全部手写，不引任何图片素材——9 道菜的配图都是 Canvas 画出来的。
+
+<p align="center">
+  <img src="screenshots/app_rolepick_sfp.png" width="240" alt="角色选择">
+  <img src="screenshots/app_menu_newprice.png" width="240" alt="菜单">
+  <img src="screenshots/app_pantry_chef.png" width="240" alt="食材清单">
+</p>
+
+## 功能
+
+**两个角色**
+
+- 厨神：维护菜单（名称、价格、描述、配图、耗时）、接单/拒单、出餐、看评价与今日流水
+- 吃货：看菜单点菜、加购物车、写整单备注与逐项备注、追踪订单进度、吃完打分
+
+**点单链路**
+
+- 吃货下单 → 厨神收到推送（横幅 + 提示音）→ 接单或说明理由拒单 → 出餐 → 吃货收到「出餐啦」
+- 订单卡片显示三阶段进度条，每一道菜的单独要求（「多放芝士」「两个人的量，少放盐」）会一并送到厨神眼前
+- 菜单外的菜也能点：报菜名、出价、写要求，直接进购物车
+
+**评价**
+
+- 订单出餐后可以打 1–5 星，快捷标签随星级切换（4–5 星是「很好吃 / 分量足 / 下次还点」，1–3 星是「有点咸 / 凉了 / 等太久」），可再补一句 60 字以内的话
+- 厨神端订单卡直接显示星级与评语，首页汇总平均分与最新一条评价
+
+**今天的食材**
+
+- 厨神维护当前有什么料，三档库存（充足 / 不多了 / 没了），可加备注（「只剩 3 个」「刚买回来一把」）
+- 吃货只读，可以一键提醒厨神更新；厨神收到「吃货在催食材」，首页卡片亮红点
+- 双方都能看到「谁 · 什么时候更新的」，吃货催过之后也会显示自己催的时间
+
+**开发模式彩蛋**
+
+- 设置里打开「开发模式」后，才会出现「菜品照片上传云端」开关。打开后从相册选图，压缩到长边 900 / JPEG 82 上传，两台手机看到同一张图；关掉则回落到内置插画
+
+## 技术栈
+
+| 层 | 选型 |
+|---|---|
+| UI | Jetpack Compose（Material 3）、自绘 `Canvas` 插画、自绘图标 |
+| 状态 | 单 `AppViewModel` + `mutableStateOf`，单向数据流 |
+| 本地 | `SharedPreferences` + 私有目录 JSON 文件 |
+| 网络 | `HttpURLConnection` + `org.json`，零第三方库 |
+| 服务端 | Node.js 原生 `http`，JSON 文件持久化，零依赖 |
+| 构建 | AGP 9.0.1 / Kotlin 2.3.20 / Compose BOM 2026.03.01，compileSdk 36，minSdk 24 |
+
+同步策略：服务端是唯一真相，客户端先乐观更新，再靠 2 秒轮询的 `rev` + `events` 增量把状态校正回来。没有 WebSocket，够用且省电。
+
+## 目录结构
+
+```
+app/src/main/java/com/cheffoodie/app/
+├── AppViewModel.kt        路由、状态、同步、业务动作（约 900 行，全部在这）
+├── MainActivity.kt
+├── data/
+│   ├── Models.kt          Dish / Order / OrderItem / Pantry / 事件，JSON 手写序列化
+│   ├── LocalStore.kt      本地持久化、图片压缩、开关
+│   ├── CloudClient.kt     云端 HTTP 客户端
+│   └── Sound.kt           ToneGenerator 合成的提示音
+└── ui/
+    ├── AppRoot.kt         路由分发 + 底部导航 + 浮层
+    ├── RolePickScreen.kt  选角色 / 建厨房 / 加入厨房
+    ├── ChefHome.kt        厨神首页（流水、评分、食材入口）
+    ├── ChefDish.kt        菜单管理
+    ├── ChefOrders.kt      接单 / 制作 / 已结束
+    ├── FoodieScreens.kt   菜单、详情、确认、订单、评价
+    ├── PantryScreen.kt    今天的食材（两端共用）
+    ├── DishArt.kt         9 道菜 + 15 张 Canvas 插画
+    └── Components.kt      卡片、按钮、输入框、底部浮层等公共件
+server/
+├── server.js              单文件服务：厨房、菜品、订单、评价、食材、图片
+└── package.json
+```
+
+## 本地跑起来
+
+**1. 起服务端**（需要 Node 16+，不用 `npm install`）
+
+```bash
+cd server
+node server.js          # 默认 3000 端口
+# 或指定端口与数据目录
+PORT=8080 DATA_DIR=./data node server.js
+```
+
+健康检查：`curl http://127.0.0.1:8080/api/health`
+
+**2. 配云端地址**
+
+复制模板并填自己的地址：
+
+```bash
+cp local.properties.example local.properties
+```
+
+```properties
+sdk.dir=/path/to/Android/Sdk
+# 自己部署的实例；本地调试可填 http://10.0.2.2:3000（模拟器访问宿主机）
+cloud.server=http://10.0.2.2:3000
+```
+
+`local.properties` 已在 `.gitignore` 里，不会被提交。留空也能编译，只是装好后要到 App 的「我的 → 云端厨房地址」里手填。
+
+**3. 编译安装**
+
+```bash
+./gradlew assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+**4. 打签名包**（可选）
+
+仓库里不带任何密钥。要出 release 包，自己生成一个签名库并把口令写进 `local.properties`：
+
+```bash
+keytool -genkey -v -keystore keystore/my.jks -keyalg RSA -keysize 2048 \
+        -validity 10000 -alias mykey
+```
+
+```properties
+keystore.file=keystore/my.jks
+keystore.storePassword=***
+keystore.keyAlias=mykey
+keystore.keyPassword=***
+```
+
+没有签名配置时，`assembleRelease` 会输出未签名包，不会报错。也支持同名环境变量（`CLOUD_SERVER`、`KEYSTORE_FILE`、`KEYSTORE_STORE_PASSWORD`…）方便 CI。
+
+## 接口速览
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/health` | 健康检查 |
+| POST | `/api/kitchen` | 建厨房（返回 6 位厨房码） |
+| GET | `/api/kitchen/:code?since=<rev>` | 拉全量状态 + 增量事件 |
+| POST | `/api/kitchen/:code/dish` | 新增/更新菜品 |
+| POST | `/api/kitchen/:code/order` | 下单 |
+| POST | `/api/kitchen/:code/order/:id/accept｜reject｜done｜review` | 接单 / 拒单 / 出餐 / 评价 |
+| POST | `/api/kitchen/:code/pantry` | 厨神更新食材清单 |
+| POST | `/api/kitchen/:code/pantry/ping` | 吃货提醒更新食材 |
+| POST | `/api/kitchen/:code/photo` | 上传菜品照片（base64，≤1.2 MB） |
+| GET | `/api/photos/:name` | 读取菜品照片 |
+
+> 如果你用带访问校验的托管平台部署，接口需要带自己的鉴权参数；本项目客户端支持在服务地址后追加 `?sharecode=xxx` 之类的查询串，会原样带到每个请求上。
+
+## 关于开源
+
+仓库里**没有任何云端账号信息**：部署地址、分享码、签名密钥、云服务数据都不在版本库里，全部通过 `local.properties` 或环境变量注入。想跑双机同步，请部署自己的实例并在设置里填自己的地址。
+
+## 已知限制
+
+- 轮询间隔固定 2 秒，没有做长连接；人多了会浪费请求
+- 服务端用 JSON 文件存全量数据，适合小规模自用，不适合并发写入
+- 订单状态机是单向的（待接单 → 制作中 → 已出餐），暂不支持撤销
+- 只做了浅色主题
+
+## License
+
+MIT，见 [LICENSE](LICENSE)。
