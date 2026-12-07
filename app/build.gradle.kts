@@ -40,7 +40,7 @@ android {
         buildConfigField("String", "DEFAULT_SERVER", kotlinString(cloudServer))
     }
 
-    val keystoreFile = rootProject.file(secret("keystore.file", "KEYSTORE_FILE", "keystore/cheffoodie.jks"))
+    val keystoreFile = rootProject.file(secret("keystore.file", "KEYSTORE_FILE", "keystore/release.jks"))
     val keystorePass = secret("keystore.storePassword", "KEYSTORE_STORE_PASSWORD")
     val keyAliasName = secret("keystore.keyAlias", "KEYSTORE_KEY_ALIAS", "cheffoodie")
     val keyPass = secret("keystore.keyPassword", "KEYSTORE_KEY_PASSWORD")
