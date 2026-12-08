@@ -109,6 +109,7 @@ fun ChefOrdersScreen(vm: AppViewModel) {
                         onAccept = { vm.acceptOrder(o.id) },
                         onReject = { vm.pendingReject = o.id },
                         onFinish = { vm.finishOrder(o.id) },
+                        onCook = if (vm.cookGame) ({ vm.push(Route.CookGame(o.id)) }) else null,
                         artFor = { id -> vm.dishById(id)?.art ?: 0 },
                         onDelete = if (vm.devMode) ({ pendingDelete = o }) else null
                     )
@@ -181,6 +182,8 @@ fun ChefOrderCard(
     onAccept: () -> Unit,
     onReject: () -> Unit,
     onFinish: () -> Unit,
+    /** 传了它就用「做菜」小游戏代替「做完啦」 */
+    onCook: (() -> Unit)? = null,
     artFor: (String) -> Int = { 0 },
     /** 开发模式才给：删掉这条订单 */
     onDelete: (() -> Unit)? = null
@@ -275,7 +278,23 @@ fun ChefOrderCard(
                     Spacer(Modifier.width(9.dp))
                     SmallPrimary("接单", Tokens.Tomato, onAccept)
                 }
-                OrderStatus.ACCEPTED -> SmallPrimary("做完啦", Tokens.Green, onFinish)
+                OrderStatus.ACCEPTED -> {
+                    if (onCook != null) {
+                        SmallPrimary("做菜", Tokens.Tomato, onCook)
+                        Spacer(Modifier.width(9.dp))
+                        Text(
+                            "直接出餐",
+                            fontSize = 12.5.sp,
+                            color = Tokens.InkFaint,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(Tokens.RChip))
+                                .clickable { onFinish() }
+                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                        )
+                    } else {
+                        SmallPrimary("做完啦", Tokens.Green, onFinish)
+                    }
+                }
                 OrderStatus.DONE -> Text("已出餐", fontSize = 12.5.sp, color = Tokens.InkFaint)
                 OrderStatus.REJECTED -> Text("原因：${order.rejectReason ?: "—"}", fontSize = 12.sp, color = Tokens.Red)
             }

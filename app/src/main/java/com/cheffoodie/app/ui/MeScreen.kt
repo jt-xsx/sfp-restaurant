@@ -62,6 +62,44 @@ fun MeScreen(vm: AppViewModel) {
     var nameDraft by remember { mutableStateOf(vm.nick) }
     var confirmReset by remember { mutableStateOf(false) }
     var showServer by remember { mutableStateOf(false) }
+    var showPass by remember { mutableStateOf(false) }
+    var backupMsg by remember { mutableStateOf("") }
+
+    // Release 发布：选本地的 public 包上传
+    var repoDraft by remember { mutableStateOf(vm.githubRepo) }
+    var tokenDraft by remember { mutableStateOf("") }
+    var tagDraft by remember { mutableStateOf("v1.2.0") }
+    var apkUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    var apkName by remember { mutableStateOf("") }
+    val apkPicker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            apkUri = uri
+            apkName = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+                ?: "sfp-restaurant.apk"
+        }
+    }
+
+
+    // 备份导出/恢复都走系统文件选择器，用户可以存到网盘或电脑
+    val exportLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        if (uri != null) {
+            val ok = vm.exportVaultTo(uri)
+            backupMsg = if (ok) "备份已导出" else "导出失败：先设一个口令"
+        }
+    }
+    val importLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val list = vm.importVaultFrom(uri)
+            backupMsg = if (list == null) "打不开：口令不对或文件损坏"
+            else "恢复 ${vm.mergeImported(list)} 条消息"
+        }
+    }
     var serverDraft by remember { mutableStateOf(vm.serverUrl) }
     // 开发者选项平时不露头：长按「退出厨房」满 5 秒才解锁，已经开着就一直显示
     var devUnlocked by remember { mutableStateOf(vm.devMode) }
@@ -203,6 +241,34 @@ fun MeScreen(vm: AppViewModel) {
                 )
             }
         )
+        Spacer(Modifier.height(9.dp))
+        SettingRow(
+            title = "做菜过程",
+            sub = if (vm.cookGame) "已开启 · 一步步做，对方能看着" else "关闭 · 接单一键到出餐",
+            trailing = {
+                Switch(
+                    checked = vm.cookGame,
+                    onCheckedChange = { vm.toggleCookGame(it) },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = Tokens.Caramel,
+                        uncheckedThumbColor = Color.White,
+                        uncheckedTrackColor = Color(0xFFE2D3C6),
+                        uncheckedBorderColor = Color.Transparent
+                    )
+                )
+            }
+        )
+        Spacer(Modifier.height(9.dp))
+        SettingRow(
+            title = "厨房口令",
+            sub = when {
+                vm.kitchen.hasPass -> "已设置 · 对方要输这句才能进，备份也用这句加密"
+                else -> "还没设 · 谁拿到厨房码都能进"
+            },
+            trailing = { GlyphIcon(Glyph.Chevron, Tokens.InkFaint, size = 18.dp) },
+            onClick = { showPass = true }
+        )
         if (devUnlocked || vm.devMode) {
             Spacer(Modifier.height(9.dp))
             SettingRow(
@@ -247,6 +313,37 @@ fun MeScreen(vm: AppViewModel) {
                 )
                 Spacer(Modifier.height(12.dp))
                 DevSyncCard(vm)
+                Spacer(Modifier.height(12.dp))
+                UsageCard(vm)
+                Spacer(Modifier.height(12.dp))
+                BackupCard(
+                    vm = vm,
+                    msg = backupMsg,
+                    onExport = { exportLauncher.launch("sfp-chat-${vm.kitchen.code}.sfpvault") },
+                    onImport = { importLauncher.launch(arrayOf("*/*")) }
+                )
+                Spacer(Modifier.height(12.dp))
+                ReleaseCard(
+                    vm = vm,
+                    repo = repoDraft,
+                    onRepo = { repoDraft = it },
+                    token = tokenDraft,
+                    onToken = { tokenDraft = it },
+                    tag = tagDraft,
+                    onTag = { tagDraft = it },
+                    apkName = apkName,
+                    onPick = { apkPicker.launch(arrayOf("*/*")) },
+                    onSave = { vm.saveReleaseConfig(repoDraft, tokenDraft); tokenDraft = "" },
+                    onPublish = {
+                        val u = apkUri
+                        if (u == null) vm.releaseHint("先选一个 APK 文件")
+                        else {
+                            vm.saveReleaseConfig(repoDraft, tokenDraft)
+                            tokenDraft = ""
+                            vm.publishRelease(tagDraft, "sfp餐馆 $tagDraft", "手机上直接发的版本", u, apkName)
+                        }
+                    }
+                )
             }
         }
         Spacer(Modifier.height(9.dp))
@@ -290,6 +387,10 @@ fun MeScreen(vm: AppViewModel) {
             textAlign = androidx.compose.ui.text.style.TextAlign.Center
         )
         Spacer(Modifier.height(40.dp))
+    }
+
+    if (showPass) {
+        PassSheet(vm) { showPass = false }
     }
 
     if (showServer) {
@@ -473,3 +574,236 @@ private fun DevSyncCard(vm: AppViewModel) {
     }
 }
 
+
+/** 设置/修改厨房口令。口令同时是备份加密的密钥源，所以只在本机存密文 */
+@Composable
+private fun PassSheet(vm: AppViewModel, onClose: () -> Unit) {
+    var oldPass by remember { mutableStateOf("") }
+    var newPass by remember { mutableStateOf("") }
+    var err by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    val has = vm.kitchen.hasPass
+
+    BottomPanel(onDismiss = onClose) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp)) {
+            Spacer(Modifier.height(10.dp))
+            Text(
+                if (has) "换一句口令" else "给厨房上把锁",
+                style = MaterialTheme.typography.headlineSmall,
+                color = Tokens.Ink
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "这句话既用来进厨房，也用来加密聊天备份。中文、大小写、符号都行，最多 20 个字符。两边要用同一句。",
+                style = MaterialTheme.typography.bodySmall,
+                color = Tokens.InkFaint,
+                lineHeight = 18.sp
+            )
+            Spacer(Modifier.height(16.dp))
+
+            if (has) {
+                AppField(oldPass, { oldPass = it; err = "" }, "现在的口令")
+                Spacer(Modifier.height(10.dp))
+            }
+            AppField(newPass, { if (it.codePointCount(0, it.length) <= 20) { newPass = it; err = "" } },
+                "新口令（最多 20 个字符）")
+
+            Spacer(Modifier.height(8.dp))
+            Text("${newPass.codePointCount(0, newPass.length)} / 20", fontSize = 11.sp, color = Tokens.InkFaint)
+            if (err.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(err, color = Tokens.Red, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            }
+
+            Spacer(Modifier.height(16.dp))
+            PrimaryButton(
+                text = if (busy) "正在保存…" else if (has) "换掉它" else "上锁",
+                enabled = newPass.isNotBlank() && !busy,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                busy = true
+                vm.changeKitchenPass(newPass, oldPass) { ok, msg ->
+                    busy = false
+                    if (ok) onClose() else err = msg
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "忘了口令等于换个厨房：云端只存哈希，谁也找不回来。",
+                fontSize = 11.sp,
+                color = Tokens.InkFaint
+            )
+            Spacer(Modifier.height(20.dp))
+        }
+    }
+}
+
+/** 开发模式下的额度面板：全是服务端自统计，不假装知道平台配额 */
+@Composable
+private fun UsageCard(vm: AppViewModel) {
+    val u = vm.usage
+    androidx.compose.runtime.LaunchedEffect(Unit) { vm.refreshUsage() }
+
+    SoftCard(Modifier.fillMaxWidth(), padding = 14.dp, elevation = 0.dp, color = Color.White, borderColor = Tokens.Line) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("云端用量", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = Tokens.Ink)
+            Spacer(Modifier.weight(1f))
+            if (vm.usageLoading) {
+                Text("读取中…", fontSize = 12.sp, color = Tokens.InkFaint)
+            } else {
+                Text("刷新", fontSize = 12.5.sp, color = Tokens.Tomato, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clip(RoundedCornerShape(Tokens.RChip)).clickable { vm.refreshUsage() }
+                        .padding(horizontal = 8.dp, vertical = 4.dp))
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        if (u == null) {
+            Text("没读到数据，检查一下云端连接", fontSize = 12.5.sp, color = Tokens.InkFaint)
+        } else {
+            UsageRow("整个数据文件", bytesText(u.dataBytes) + "（含所有厨房）")
+            UsageRow("这间厨房", bytesText(u.kitchenBytes))
+            UsageRow("聊天图片", bytesText(u.photoBytes) + " · ${u.photoCount} 张")
+            UsageRow("溢出归档", bytesText(u.archiveBytes))
+            UsageRow("聊天条数", "${u.chatCount} 条（文件内保留 ${u.keptInFile}）")
+            UsageRow("今日请求", "${u.requestsToday} 次")
+            UsageRow("按当前节奏", "一年约 ${bytesText(u.estChatYearBytes)} 聊天")
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "这些是服务端自己的统计，不等于托管平台的真实配额。平台容量限制只能在部署面板里看。",
+                fontSize = 11.sp,
+                color = Tokens.InkFaint,
+                lineHeight = 16.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun UsageRow(label: String, value: String) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+        Text(label, fontSize = 12.5.sp, color = Tokens.InkSoft)
+        Spacer(Modifier.weight(1f))
+        Text(value, fontSize = 12.5.sp, color = Tokens.Ink, fontWeight = FontWeight.Medium)
+    }
+}
+
+/** 加密压缩备份：导出到任选目录，恢复时按 id 合并 */
+@Composable
+private fun BackupCard(vm: AppViewModel, msg: String, onExport: () -> Unit, onImport: () -> Unit) {
+    SoftCard(Modifier.fillMaxWidth(), padding = 14.dp, elevation = 0.dp, color = Color.White, borderColor = Tokens.Line) {
+        Text("聊天备份", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = Tokens.Ink)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "先把聊天记录压缩，再用厨房口令加密，导出成一个文件。两台手机各存一份，云端丢了也能拼回来。",
+            fontSize = 11.5.sp,
+            color = Tokens.InkFaint,
+            lineHeight = 17.sp
+        )
+        Spacer(Modifier.height(12.dp))
+        Row {
+            Box(Modifier.weight(1f)) {
+                SecondaryButton(text = "导出备份", modifier = Modifier.fillMaxWidth(), onClick = onExport)
+            }
+            Spacer(Modifier.width(10.dp))
+            Box(Modifier.weight(1f)) {
+                SecondaryButton(text = "从备份恢复", modifier = Modifier.fillMaxWidth(), onClick = onImport)
+            }
+        }
+        if (msg.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Text(msg, fontSize = 12.sp, color = Tokens.Green, fontWeight = FontWeight.Medium)
+        }
+        if (vm.pass.isBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Text("还没有口令，导出前先在上面设一句。", fontSize = 11.sp, color = Tokens.Caramel)
+        }
+    }
+}
+
+private fun bytesText(b: Long): String = when {
+    b >= 1024L * 1024 -> String.format("%.1f MB", b / 1048576.0)
+    b >= 1024L -> String.format("%.1f KB", b / 1024.0)
+    else -> "$b B"
+}
+
+/** 开发者模式里的发布面板：填 PAT、选 public 包、传给 GitHub Release */
+@Composable
+private fun ReleaseCard(
+    vm: AppViewModel,
+    repo: String,
+    onRepo: (String) -> Unit,
+    token: String,
+    onToken: (String) -> Unit,
+    tag: String,
+    onTag: (String) -> Unit,
+    apkName: String,
+    onPick: () -> Unit,
+    onSave: () -> Unit,
+    onPublish: () -> Unit
+) {
+    SoftCard(Modifier.fillMaxWidth(), padding = 14.dp, elevation = 0.dp, color = Color.White, borderColor = Tokens.Line) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("发 Release", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = Tokens.Ink)
+            Spacer(Modifier.weight(1f))
+            if (vm.hasGithubToken) Tag("令牌已存", Tokens.Green, Tokens.GreenSoft)
+        }
+        Spacer(Modifier.height(6.dp))
+
+        // 最要命的一条：自用包里编进了真实云端地址，传上去等于公开
+        if (com.cheffoodie.app.BuildConfig.DEFAULT_SERVER.isNotBlank()) {
+            Text(
+                "注意：当前这个包内编了云端地址，不能公开上传。要发版请用 cloud.server 留空的 public 包。",
+                fontSize = 11.5.sp,
+                color = Tokens.Red,
+                lineHeight = 17.sp
+            )
+            Spacer(Modifier.height(10.dp))
+        }
+
+        AppField(repo, onRepo, "仓库名，如 jt-xsx/sfp-restaurant", textSize = 13)
+        Spacer(Modifier.height(8.dp))
+        AppField(token, onToken, if (vm.hasGithubToken) "令牌已保存，要换再填" else "细粒度 PAT（只给 Contents 读写）", textSize = 13)
+        Spacer(Modifier.height(8.dp))
+        AppField(tag, onTag, "v1.2.0", textSize = 13)
+        Spacer(Modifier.height(12.dp))
+        Row {
+            Box(Modifier.weight(1f)) {
+                SecondaryButton(
+                    text = if (apkName.isBlank()) "选 APK" else apkName,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onPick
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Box {
+                SecondaryButton(text = "存配置", onClick = onSave)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        PrimaryButton(
+            text = when {
+                vm.releaseBusy -> "正在发…"
+                else -> "发布到 GitHub"
+            },
+            modifier = Modifier.fillMaxWidth(),
+            enabled = !vm.releaseBusy
+        ) { onPublish() }
+
+        if (vm.releaseMsg.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                vm.releaseMsg,
+                fontSize = 11.5.sp,
+                color = if (vm.releaseMsg.startsWith("已发布")) Tokens.Green else Tokens.InkSoft,
+                lineHeight = 16.sp
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "令牌用系统 Keystore 加密后存在本机，不进代码也不进日志。建议给它 30 天过期。",
+            fontSize = 11.sp,
+            color = Tokens.InkFaint,
+            lineHeight = 16.sp
+        )
+    }
+}

@@ -75,8 +75,8 @@ fun AppRoot(vm: AppViewModel) {
     val tabs = if (isChef) chefTabs else foodieTabs
     val density = androidx.compose.ui.platform.LocalDensity.current
     val imeBottom = androidx.compose.foundation.layout.WindowInsets.ime.getBottom(density)
-    val hidden = setOf(Route.RolePick, Route.Setup, Route.Cart, Route.Pantry) as Set<Route>
-    val isDetail = cur is Route.DishEdit || cur is Route.DishDetail
+    val hidden = setOf(Route.RolePick, Route.Setup, Route.Cart, Route.Pantry, Route.Chat) as Set<Route>
+    val isDetail = cur is Route.DishEdit || cur is Route.DishDetail || cur is Route.CookGame
     val showTabs = !hidden.contains(cur) && !isDetail && imeBottom == 0
 
     val badge = if (isChef) vm.orders.count { it.status == OrderStatus.PENDING }
@@ -96,9 +96,11 @@ fun AppRoot(vm: AppViewModel) {
                         Route.ChefOrders -> ChefOrdersScreen(vm)
                         Route.Menu -> MenuScreen(vm)
                         is Route.DishDetail -> DishDetailScreen(vm, r.dishId)
+                        is Route.CookGame -> CookGameScreen(vm, r.orderId)
                         Route.Cart -> CartScreen(vm)
                         Route.Track -> TrackScreen(vm)
                         Route.Pantry -> PantryScreen(vm)
+                        Route.Chat -> ChatScreen(vm)
                         Route.Me -> MeScreen(vm)
                     }
                 }
@@ -115,6 +117,8 @@ fun AppRoot(vm: AppViewModel) {
 
         RejectSheet(vm)
         ReviewSheet(vm)
+        // 厨房上了锁而本机还没记住口令：先挡住，输对了才看得见菜单
+        if (vm.needsUnlock) UnlockSheet(vm)
         if (vm.pendingCustomDish) {
             CustomDishSheet(vm) { vm.pendingCustomDish = false }
         }

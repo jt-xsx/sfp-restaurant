@@ -118,6 +118,8 @@ fun ChefHomeScreen(vm: AppViewModel) {
 
         item {
             PantryEntryCard(vm)
+            Spacer(Modifier.height(9.dp))
+            ChatEntryCard(vm)
         }
 
         item { Spacer(Modifier.height(22.dp)) }
@@ -456,6 +458,65 @@ private fun QuickTile(
         Text(title, style = MaterialTheme.typography.bodySmall, color = Tokens.InkSoft)
         Spacer(Modifier.height(2.dp))
         Text(sub, style = MaterialTheme.typography.labelSmall, color = Tokens.InkFaint)
+    }
+}
+
+/** 首页的「打个招呼」入口：有未读就亮起来，顺便把最后一句带出来 */
+@Composable
+private fun ChatEntryCard(vm: AppViewModel) {
+    val unread = vm.unreadChat
+    val last = vm.chat.lastOrNull()
+    SoftCard(
+        Modifier.fillMaxWidth(),
+        padding = 14.dp,
+        elevation = 0.dp,
+        color = Color.White,
+        borderColor = Tokens.Line,
+        onClick = { vm.openChat() }
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(38.dp).clip(CircleShape).background(
+                    if (unread > 0) Tokens.RedSoft else Tokens.SurfaceWarm
+                ),
+                contentAlignment = Alignment.Center
+            ) {
+                GlyphIcon(
+                    Glyph.Bell,
+                    if (unread > 0) Tokens.Tomato else Tokens.InkSoft,
+                    size = 19.dp,
+                    stroke = 1.9.dp
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "打个招呼",
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Tokens.Ink
+                    )
+                    if (unread > 0) {
+                        Spacer(Modifier.width(6.dp))
+                        Tag("$unread 条新消息", Tokens.Tomato, Tokens.RedSoft)
+                    }
+                }
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    when {
+                        last == null -> "还没说过话，问一句今晚想吃什么"
+                        last.isImage -> "${last.from.ifBlank { "对方" }}：［图片］"
+                        else -> "${last.from.ifBlank { "对方" }}：${last.text}"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (unread > 0) Tokens.Tomato else Tokens.InkFaint,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            GlyphIcon(Glyph.Chevron, Tokens.InkFaint, size = 16.dp)
+        }
     }
 }
 

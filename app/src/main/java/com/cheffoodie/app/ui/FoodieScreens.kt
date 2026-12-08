@@ -192,6 +192,54 @@ fun MenuScreen(vm: AppViewModel) {
                 Spacer(Modifier.height(12.dp))
             }
 
+            // 跟厨神说句话：固定表达点一下就走，不用打字
+            item {
+                val unread = vm.unreadChat
+                val last = vm.chat.lastOrNull()
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(Tokens.RCard))
+                        .background(Color.White)
+                        .border(1.dp, Tokens.Line, RoundedCornerShape(Tokens.RCard))
+                        .clickable { vm.openChat() }
+                        .padding(horizontal = 16.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        Modifier.size(34.dp).clip(CircleShape).background(
+                            if (unread > 0) Tokens.RedSoft else Tokens.SurfaceWarm
+                        ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        GlyphIcon(
+                            Glyph.Bell,
+                            if (unread > 0) Tokens.Tomato else Tokens.InkSoft,
+                            size = 17.dp,
+                            stroke = 1.9.dp
+                        )
+                    }
+                    Spacer(Modifier.width(11.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("打个招呼", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Tokens.Ink)
+                        Text(
+                            when {
+                                unread > 0 -> "$unread 条新消息"
+                                last == null -> "问一句今晚想吃什么"
+                                last.isImage -> "厨神：［图片］"
+                                else -> "厨神：${last.text}"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (unread > 0) Tokens.Tomato else Tokens.InkFaint,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    GlyphIcon(Glyph.Chevron, Tokens.InkFaint, size = 16.dp)
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+
             if (list.isEmpty()) {
                 item {
                     EmptyState(
@@ -585,6 +633,12 @@ fun TrackScreen(vm: AppViewModel) {
             }
             items(active.size) { i ->
                 ActiveOrderCard(active[i])
+                // 厨神正在做菜：给个入口看实时过程
+                val cs = vm.cookStates[active[i].id]
+                if (cs != null && !cs.done) {
+                    Spacer(Modifier.height(8.dp))
+                    CookWatchEntry(vm, active[i].id, cs.stage, cs.combo)
+                }
                 Spacer(Modifier.height(12.dp))
             }
         }
@@ -600,6 +654,41 @@ fun TrackScreen(vm: AppViewModel) {
                 Spacer(Modifier.height(10.dp))
             }
         }
+    }
+}
+
+@Composable
+private fun CookWatchEntry(vm: AppViewModel, orderId: String, stage: String, combo: Int) {
+    val label = when (stage) {
+        "PREP" -> "正在洗切配"
+        "ADD" -> "正在下料"
+        "HEAT" -> "正在控火"
+        else -> "正在装盘"
+    }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(Tokens.RCard))
+            .background(Color(0xFFFFF9EC))
+            .border(1.dp, Color(0xFFF3E4C8), RoundedCornerShape(Tokens.RCard))
+            .clickable { vm.push(Route.CookGame(orderId)) }
+            .padding(horizontal = 15.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            Modifier.size(32.dp).clip(CircleShape).background(Color(0xFFFDEFD8)),
+            contentAlignment = Alignment.Center
+        ) { GlyphIcon(Glyph.Fire, Tokens.Caramel, size = 17.dp) }
+        Spacer(Modifier.width(11.dp))
+        Column(Modifier.weight(1f)) {
+            Text("厨神在灶台前", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = Tokens.Ink)
+            Text(
+                "$label" + if (combo > 0) " · 连击 x$combo" else "",
+                style = MaterialTheme.typography.bodySmall,
+                color = Tokens.Caramel
+            )
+        }
+        Text("看过程", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = Tokens.Tomato)
     }
 }
 

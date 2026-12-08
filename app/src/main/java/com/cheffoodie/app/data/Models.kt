@@ -134,15 +134,19 @@ data class Order(
 data class Kitchen(
     val code: String = "",
     val chefName: String = "厨神",
-    val isOpen: Boolean = true
+    val isOpen: Boolean = true,
+    /** 这间厨房是否设了口令（服务端只回布尔，不回哈希） */
+    val hasPass: Boolean = false
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("code", code); put("chefName", chefName); put("isOpen", isOpen)
+        put("hasPass", hasPass)
     }
 
     companion object {
         fun from(o: JSONObject) = Kitchen(
-            o.optString("code"), o.optString("chefName", "厨神"), o.optBoolean("isOpen", true)
+            o.optString("code"), o.optString("chefName", "厨神"), o.optBoolean("isOpen", true),
+            o.optBoolean("hasPass", false)
         )
     }
 }
@@ -158,6 +162,9 @@ data class AppEvent(val type: String, val orderId: String?, val at: Long) {
         const val PANTRY_CHANGED = "pantry_changed"
         const val PANTRY_PING = "pantry_ping"
         const val ORDER_DELETED = "order_deleted"
+        const val COOK_STEP = "cook_step"
+        const val COOK_DONE = "cook_done"
+        const val PASS_CHANGED = "pass_changed"
 
         fun from(o: JSONObject) = AppEvent(
             o.optString("type"), if (o.isNull("orderId")) null else o.optString("orderId"), o.optLong("at")
@@ -251,6 +258,108 @@ data class KitchenState(
     val dishes: List<Dish> = emptyList(),
     val orders: List<Order> = emptyList(),
     val pantry: Pantry = Pantry(),
+    /** 聊天只回序号，内容走独立接口——避免 2 秒轮询反复刷聊天记录 */
+    val chatSeq: Long = 0,
+    val cook: Map<String, CookState> = emptyMap(),
     val rev: Long = 0,
     val events: List<AppEvent> = emptyList()
 )
+
+/** 一条聊天消息。seq 由服务端自增，客户端用它做增量拉取的去重键 */
+data class ChatMessage(
+    val seq: Long = 0,
+    val id: String = UUID.randomUUID().toString().take(10),
+    val from: String = "",
+    val kind: String = "text",
+    val text: String = "",
+    val photo: String? = null,
+    val at: Long = System.currentTimeMillis(),
+    /** 本机待发送/发送失败的状态：SENDING / FAILED / 空（已落云端） */
+    val state: String = ""
+) {
+    val isImage: Boolean get() = kind == "image"
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("seq", seq); put("id", id); put("from", from); put("kind", kind)
+        put("text", text); put("photo", photo ?: JSONObject.NULL); put("at", at)
+    }
+
+    companion object {
+        fun from(o: JSONObject) = ChatMessage(
+            seq = o.optLong("seq"),
+            id = o.optString("id"),
+            from = o.optString("from"),
+            kind = o.optString("kind", "text"),
+            text = o.optString("text"),
+            photo = if (o.isNull("photo")) null else o.optString("photo"),
+            at = o.optLong("at")
+        )
+    }
+}
+
+/** 做菜过程中的一步，观看端只读 */
+data class CookStep(val name: String = "", val at: Long = 0L)
+
+/** 一次做菜的实时状态。done 之后服务端不再下发，只在 cookRecords 里留成绩 */
+data class CookState(
+    val orderId: String = "",
+    val stage: String = "PREP",
+    val steps: List<CookStep> = emptyList(),
+    val combo: Int = 0,
+    val heat: Int = 0,
+    val done: Boolean = false,
+    val updatedAt: Long = 0L
+) {
+    companion object {
+        fun from(o: JSONObject): CookState {
+            val arr = o.optJSONArray("steps") ?: JSONArray()
+            return CookState(
+                orderId = o.optString("orderId"),
+                stage = o.optString("stage", "PREP"),
+                steps = (0 until arr.length()).map {
+                    val s = arr.getJSONObject(it)
+                    CookStep(s.optString("name"), s.optLong("at"))
+                },
+                combo = o.optInt("combo"),
+                heat = o.optInt("heat"),
+                done = o.optBoolean("done", false),
+                updatedAt = o.optLong("updatedAt")
+            )
+        }
+    }
+}
+
+/** 开发模式下的额度面板：全是服务端自统计，不是托管平台的真实配额 */
+data class Usage(
+    val dataBytes: Long = 0,
+    val kitchenBytes: Long = 0,
+    val photoBytes: Long = 0,
+    val photoCount: Int = 0,
+    val archiveBytes: Long = 0,
+    val chatCount: Int = 0,
+    val keptInFile: Int = 0,
+    val orderCount: Int = 0,
+    val dishCount: Int = 0,
+    val requestsToday: Int = 0,
+    val uptimeHours: Double = 0.0,
+    val estChatYearBytes: Long = 0,
+    val note: String = ""
+) {
+    companion object {
+        fun from(o: JSONObject) = Usage(
+            dataBytes = o.optLong("dataBytes"),
+            kitchenBytes = o.optLong("kitchenBytes"),
+            photoBytes = o.optLong("photoBytes"),
+            photoCount = o.optInt("photoCount"),
+            archiveBytes = o.optLong("archiveBytes"),
+            chatCount = o.optInt("chatCount"),
+            keptInFile = o.optInt("keptInFile"),
+            orderCount = o.optInt("orderCount"),
+            dishCount = o.optInt("dishCount"),
+            requestsToday = o.optInt("requestsToday"),
+            uptimeHours = o.optDouble("uptimeHours", 0.0),
+            estChatYearBytes = o.optLong("estChatYearBytes"),
+            note = o.optString("note")
+        )
+    }
+}

@@ -8,6 +8,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const crypto = require('crypto');
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = '0.0.0.0';
@@ -35,6 +36,15 @@ const DATA_FILE = path.join(DATA_DIR, 'kitchens.json');
 const PHOTO_DIR = path.join(DATA_DIR, 'photos');
 try { fs.mkdirSync(PHOTO_DIR, { recursive: true }); } catch (e) { console.error('photodir', e.message); }
 const PHOTO_MAX_BYTES = 1_200_000;
+
+// 聊天归档：主文件只保留最近 CHAT_KEEP 条，溢出的追加到这目录，避免主 JSON 无限膨胀
+const CHAT_ARCHIVE_DIR = path.join(DATA_DIR, 'chat-archive');
+try { fs.mkdirSync(CHAT_ARCHIVE_DIR, { recursive: true }); } catch (e) { console.error('archivedir', e.message); }
+const CHAT_KEEP = 400;
+const CHAT_TEXT_MAX = 600;          // 单条消息字数上限
+const CHAT_PHOTO_MAX_BYTES = 400_000; // 聊天图比菜品图小：客户端压到 ~200KB
+const PASS_MAX_LEN = 20;
+
 
 let db = { kitchens: {} };
 try {
@@ -75,6 +85,10 @@ function emptyKitchen(code, chefName) {
     dishes: [],
     orders: [],
     pantry: emptyPantry(),
+    chat: emptyChat(),
+    cook: {},
+    cookRecords: [],
+    pass: null,
     events: [],
     rev: 0,
     createdAt: nowMs()
@@ -91,6 +105,94 @@ function pantryOf(k) {
 }
 
 const STOCKS = ['ENOUGH', 'LOW', 'OUT'];
+
+// ---------- 口令（房间钥匙） ----------
+// 只存哈希，永不留明文。中文口令必须先做 NFKC 归一化，否则不同输入法给出
+// 的全角/半角、带零宽字符的形近字会算出不同结果，两端就对不上。
+function normalizePass(p) {
+  return String(p || '').normalize('NFKC');
+}
+function hashPass(pass, salt) {
+  const s = salt || crypto.randomBytes(16).toString('hex');
+  const h = crypto.scryptSync(normalizePass(pass), s, 32).toString('hex');
+  return { salt: s, hash: h };
+}
+/** 未设口令的厨房一律放行；恒定时间比对，避免时序侧信道 */
+function verifyPass(k, pass) {
+  if (!k.pass || !k.pass.hash) return true;
+  const plain = normalizePass(pass);
+  if (!plain) return false;
+  let h;
+  try { h = crypto.scryptSync(plain, k.pass.salt, 32); } catch (e) { return false; }
+  const want = Buffer.from(k.pass.hash, 'hex');
+  return h.length === want.length && crypto.timingSafeEqual(h, want);
+}
+function validPassShape(pass) {
+  const p = normalizePass(pass);
+  if (!p) return '口令不能为空';
+  // 按字符数算，中文一个字算一个
+  if ([...p].length > PASS_MAX_LEN) return `口令最多 ${PASS_MAX_LEN} 个字符`;
+  return null;
+}
+
+// ---------- 聊天 ----------
+function emptyChat() {
+  return { seq: 0, items: [] };
+}
+function chatOf(k) {
+  if (!k.chat || !Array.isArray(k.chat.items)) k.chat = emptyChat();
+  return k.chat;
+}
+/** 溢出的消息按行追加到归档文件，主文件只留最近 400 条 */
+function appendArchive(code, items) {
+  if (!items.length) return;
+  try {
+    const lines = items.map((m) => JSON.stringify(m)).join('\n') + '\n';
+    fs.appendFileSync(path.join(CHAT_ARCHIVE_DIR, code + '.jsonl'), lines);
+  } catch (e) {
+    console.error('chat archive failed', e.message);
+  }
+}
+
+// ---------- 做菜过程 ----------
+function cookOf(k) {
+  if (!k.cook || typeof k.cook !== 'object') k.cook = {};
+  return k.cook;
+}
+/** 只回传没结束的做菜过程，做的菜结束就把状态清掉，别让 payload 一直长 */
+function activeCook(k) {
+  const out = {};
+  const c = cookOf(k);
+  for (const id of Object.keys(c)) {
+    if (c[id] && !c[id].done) out[id] = c[id];
+  }
+  return out;
+}
+
+// ---------- 额度统计 ----------
+// 平台真实配额服务端读不到，这里只统计自己的用量。重启后计数清零。
+const bootAt = nowMs();
+let reqCount = 0;
+const reqByDay = {};
+function countReq() {
+  reqCount += 1;
+  const d = new Date();
+  const key = d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
+  reqByDay[key] = (reqByDay[key] || 0) + 1;
+}
+function dirBytes(dir) {
+  let total = 0, count = 0;
+  try {
+    for (const f of fs.readdirSync(dir)) {
+      try {
+        const st = fs.statSync(path.join(dir, f));
+        if (st.isFile()) { total += st.size; count += 1; }
+      } catch (e) { /* skip */ }
+    }
+  } catch (e) { /* dir missing */ }
+  return { bytes: total, count };
+}
+
 
 /** 客户端推上来的食材清单统一过一遍：限长、限条数、字段兜底 */
 function normalizePantry(p, ping) {
@@ -153,6 +255,7 @@ function publicKitchen(k) {
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   const parts = url.pathname.split('/').filter(Boolean);
+  countReq();
 
   if (req.method === 'OPTIONS') return send(res, 204, {});
 
@@ -190,9 +293,16 @@ const server = http.createServer(async (req, res) => {
       do { code = newCode(); tries++; } while (db.kitchens[code] && tries < 50);
     }
     if (db.kitchens[code]) return send(res, 409, { ok: false, error: 'code_taken' });
-    db.kitchens[code] = emptyKitchen(code, body.chefName);
+    const kk = emptyKitchen(code, body.chefName);
+    // 开房时如果带了口令，一并存哈希；不传就是「没上锁的厨房」
+    if (typeof body.pass === 'string' && body.pass) {
+      const err = validPassShape(body.pass);
+      if (err) return send(res, 400, { ok: false, error: 'bad_pass', message: err });
+      kk.pass = hashPass(body.pass);
+    }
+    db.kitchens[code] = kk;
     save();
-    return send(res, 200, { ok: true, code, kitchen: publicKitchen(db.kitchens[code]) });
+    return send(res, 200, { ok: true, code, kitchen: publicKitchen(kk), hasPass: !!kk.pass });
   }
 
   // /api/kitchen/:code/...
@@ -211,8 +321,169 @@ const server = http.createServer(async (req, res) => {
         dishes: k.dishes,
         orders: k.orders,
         pantry: pantryOf(k),
+        // 只回消息序号，不回内容：聊天走独立接口，避免 2 秒轮询把聊天记录反复刷下来
+        chatSeq: chatOf(k).seq,
+        cook: activeCook(k),
+        hasPass: !!(k.pass && k.pass.hash),
         events: k.events.filter((e) => e.rev > since)
       });
+    }
+
+    // POST /api/kitchen/:code/unlock  {pass}  —— 进门校验口令
+    // 只做「门禁」：校验通过后客户端本地记住已解锁，后续接口不再逐条校验。
+    if (parts[3] === 'unlock' && parts.length === 4 && req.method === 'POST') {
+      const body = await readBody(req);
+      if (!verifyPass(k, body.pass)) {
+        return send(res, 401, { ok: false, error: 'bad_pass', message: '口令不对' });
+      }
+      return send(res, 200, { ok: true, hasPass: !!(k.pass && k.pass.hash) });
+    }
+
+    // POST /api/kitchen/:code/pass  {pass, oldPass}  —— 设置/修改口令
+    if (parts[3] === 'pass' && parts.length === 4 && req.method === 'POST') {
+      const body = await readBody(req);
+      if (k.pass && k.pass.hash && !verifyPass(k, body.oldPass)) {
+        return send(res, 401, { ok: false, error: 'bad_old_pass', message: '原口令不对' });
+      }
+      const err = validPassShape(body.pass);
+      if (err) return send(res, 400, { ok: false, error: 'bad_pass', message: err });
+      k.pass = hashPass(body.pass);
+      bump(k, 'pass_changed');
+      return send(res, 200, { ok: true, rev: k.rev });
+    }
+
+    // GET /api/kitchen/:code/chat?after=<seq>&limit=50  —— 增量拉聊天
+    if (parts[3] === 'chat' && parts.length === 4 && req.method === 'GET') {
+      const c = chatOf(k);
+      const after = Number(url.searchParams.get('after') || 0);
+      const limit = Math.max(1, Math.min(200, Number(url.searchParams.get('limit') || 50)));
+      const items = c.items.filter((m) => m.seq > after).slice(-limit);
+      return send(res, 200, { ok: true, seq: c.seq, items });
+    }
+
+    // POST /api/kitchen/:code/chat  {msg:{from,text,kind,photo,at}}
+    if (parts[3] === 'chat' && parts.length === 4 && req.method === 'POST') {
+      const body = await readBody(req);
+      const m = body.msg || {};
+      const kind = m.kind === 'image' ? 'image' : 'text';
+      const text = String(m.text || '').slice(0, CHAT_TEXT_MAX);
+      const photo = kind === 'image' && typeof m.photo === 'string' && /^\/api\/photos\/[A-Za-z0-9._-]+$/.test(m.photo)
+        ? m.photo : null;
+      if (kind === 'image' && !photo) return send(res, 400, { ok: false, error: 'bad_photo' });
+      if (kind === 'text' && !text.trim()) return send(res, 400, { ok: false, error: 'empty_text' });
+
+      const c = chatOf(k);
+      const msg = {
+        seq: ++c.seq,
+        id: String(m.id || ('m' + nowMs().toString(36))).slice(0, 24),
+        from: String(m.from || '有人').slice(0, 12),
+        kind,
+        text,
+        photo,
+        at: Number(m.at) || nowMs()
+      };
+      c.items.push(msg);
+      if (c.items.length > CHAT_KEEP) {
+        const overflow = c.items.slice(0, c.items.length - CHAT_KEEP);
+        c.items = c.items.slice(-CHAT_KEEP);
+        appendArchive(k.code, overflow);
+      }
+      save();
+      return send(res, 200, { ok: true, seq: c.seq, msg });
+    }
+
+    // POST /api/kitchen/:code/chat/photo  {data: base64 jpeg}
+    if (parts[3] === 'chat' && parts[4] === 'photo' && req.method === 'POST') {
+      const body = await readBody(req);
+      const raw = String(body.data || '');
+      if (!raw) return send(res, 400, { ok: false, error: 'empty_photo' });
+      let buf;
+      try { buf = Buffer.from(raw, 'base64'); } catch (e) { buf = null; }
+      if (!buf || buf.length < 200) return send(res, 400, { ok: false, error: 'bad_photo' });
+      if (buf.length > CHAT_PHOTO_MAX_BYTES) return send(res, 413, { ok: false, error: 'photo_too_large' });
+      const file = 'c' + nowMs().toString(36) + Math.random().toString(36).slice(2, 8) + '.jpg';
+      try {
+        fs.writeFileSync(path.join(PHOTO_DIR, file), buf);
+      } catch (e) {
+        return send(res, 500, { ok: false, error: 'write_failed' });
+      }
+      return send(res, 200, { ok: true, path: '/api/photos/' + file, bytes: buf.length });
+    }
+
+    // GET /api/kitchen/:code/usage  —— 开发模式下的额度面板（自统计，非平台配额）
+    if (parts[3] === 'usage' && parts.length === 4 && req.method === 'GET') {
+      let dataBytes = 0;
+      try { dataBytes = fs.statSync(DATA_FILE).size; } catch (e) { /* 还没落盘 */ }
+      const photos = dirBytes(PHOTO_DIR);
+      const archive = dirBytes(CHAT_ARCHIVE_DIR);
+      const c = chatOf(k);
+      const kitchenJson = Buffer.byteLength(JSON.stringify(k), 'utf8');
+      const today = new Date();
+      const dayKey = today.getFullYear() + '-' + (today.getMonth() + 1) + '-' + today.getDate();
+      // 按「当前聊天条数 × 单条约 120B」粗估年增长，给个量级而不是假精确
+      const estChatYearBytes = Math.round(c.seq * 120 * 365 / Math.max(1, (nowMs() - (k.createdAt || nowMs())) / 86400000));
+      return send(res, 200, {
+        ok: true,
+        dataBytes,
+        kitchenBytes: kitchenJson,
+        photoBytes: photos.bytes,
+        photoCount: photos.count,
+        archiveBytes: archive.bytes,
+        chatCount: c.seq,
+        keptInFile: c.items.length,
+        orderCount: k.orders.length,
+        dishCount: k.dishes.length,
+        requestsToday: reqByDay[dayKey] || 0,
+        requestsSinceBoot: reqCount,
+        uptimeHours: Number(((nowMs() - bootAt) / 3600000).toFixed(1)),
+        estChatYearBytes,
+        note: '服务端自统计，不等于托管平台的真实配额'
+      });
+    }
+
+    // POST /api/kitchen/:code/cook/:orderId/step  {stage, step, combo, heat}
+    if (parts[3] === 'cook' && parts[5] === 'step' && req.method === 'POST') {
+      const orderId = parts[4];
+      const body = await readBody(req);
+      const c = cookOf(k);
+      const cur = c[orderId] || { orderId, stage: 'PREP', steps: [], combo: 0, heat: 0, done: false, startedAt: nowMs() };
+      cur.stage = String(body.stage || cur.stage).slice(0, 12);
+      cur.combo = Math.max(0, Math.min(999, Number(body.combo) || 0));
+      cur.heat = Math.max(0, Math.min(100, Number(body.heat) || 0));
+      if (body.step) {
+        cur.steps = (cur.steps || []).concat([{
+          name: String(body.step).slice(0, 16),
+          at: nowMs()
+        }]).slice(-20); // 只留最近 20 步，观看端够看
+      }
+      cur.updatedAt = nowMs();
+      c[orderId] = cur;
+      bump(k, 'cook_step', orderId);
+      return send(res, 200, { ok: true, rev: k.rev });
+    }
+
+    // POST /api/kitchen/:code/cook/:orderId/finish  {score, grade, combo, heat}
+    if (parts[3] === 'cook' && parts[5] === 'finish' && req.method === 'POST') {
+      const orderId = parts[4];
+      const body = await readBody(req);
+      const c = cookOf(k);
+      const cur = c[orderId] || { orderId, steps: [] };
+      const rec = {
+        orderId,
+        dishName: String(body.dishName || '').slice(0, 20),
+        score: Math.max(0, Math.min(100, Number(body.score) || 0)),
+        grade: String(body.grade || 'B').slice(0, 2),
+        combo: Math.max(0, Math.min(999, Number(body.combo) || 0)),
+        heat: Math.max(0, Math.min(100, Number(body.heat) || 0)),
+        at: nowMs()
+      };
+      cur.done = true;
+      cur.finishedAt = nowMs();
+      cur.result = rec;
+      c[orderId] = cur;
+      k.cookRecords = (k.cookRecords || []).concat([rec]).slice(-50);
+      bump(k, 'cook_done', orderId);
+      return send(res, 200, { ok: true, rev: k.rev, record: rec });
     }
 
     // POST /api/kitchen/:code/dish  {dish}

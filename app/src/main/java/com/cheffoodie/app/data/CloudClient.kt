@@ -78,13 +78,24 @@ class CloudClient(server: String) {
         }
     }
 
-    suspend fun createKitchen(chefName: String, code: String): String? {
-        val res = call(
-            "/api/kitchen", "POST",
-            JSONObject().put("chefName", chefName).put("code", code)
-        ) ?: return null
+    suspend fun createKitchen(chefName: String, code: String, pass: String = ""): String? {
+        val body = JSONObject().put("chefName", chefName).put("code", code)
+        if (pass.isNotBlank()) body.put("pass", pass)
+        val res = call("/api/kitchen", "POST", body) ?: return null
         return if (res.optBoolean("ok")) res.optString("code").ifBlank { code } else null
     }
+
+    /** 进门校验口令。口令只放请求体，绝不拼进 URL（避免进访问日志） */
+    suspend fun unlock(code: String, pass: String): Boolean =
+        call("/api/kitchen/$code/unlock", "POST", JSONObject().put("pass", pass))
+            ?.optBoolean("ok") == true
+
+    /** 设置或修改口令；已设过时必须给 oldPass */
+    suspend fun setPass(code: String, pass: String, oldPass: String = ""): Boolean =
+        call(
+            "/api/kitchen/$code/pass", "POST",
+            JSONObject().put("pass", pass).put("oldPass", oldPass)
+        )?.optBoolean("ok") == true
 
     suspend fun pull(code: String, since: Long): KitchenState? {
         val res = call("/api/kitchen/$code", query = mapOf("since" to since.toString())) ?: return null
@@ -92,15 +103,73 @@ class CloudClient(server: String) {
         val dishesArr = res.optJSONArray("dishes") ?: JSONArray()
         val ordersArr = res.optJSONArray("orders") ?: JSONArray()
         val eventsArr = res.optJSONArray("events") ?: JSONArray()
+        val cookObj = res.optJSONObject("cook")
+        val cook = if (cookObj == null) emptyMap() else buildMap {
+            cookObj.keys().forEach { id ->
+                cookObj.optJSONObject(id)?.let { put(id, CookState.from(it)) }
+            }
+        }
         return KitchenState(
-            kitchen = Kitchen.from(res.getJSONObject("kitchen")),
+            kitchen = Kitchen.from(res.getJSONObject("kitchen"))
+                .copy(hasPass = res.optBoolean("hasPass", false)),
             dishes = (0 until dishesArr.length()).map { Dish.from(dishesArr.getJSONObject(it)) },
             orders = (0 until ordersArr.length()).map { Order.from(ordersArr.getJSONObject(it)) },
             pantry = Pantry.from(res.optJSONObject("pantry")),
+            chatSeq = res.optLong("chatSeq"),
+            cook = cook,
             rev = res.optLong("rev"),
             events = (0 until eventsArr.length()).map { AppEvent.from(eventsArr.getJSONObject(it)) }
         )
     }
+
+    /** 增量拉聊天。after 传本机已有的最大 seq */
+    suspend fun fetchChat(code: String, after: Long, limit: Int = 100): Pair<Long, List<ChatMessage>>? {
+        val res = call(
+            "/api/kitchen/$code/chat",
+            query = mapOf("after" to after.toString(), "limit" to limit.toString())
+        ) ?: return null
+        if (!res.optBoolean("ok")) return null
+        val arr = res.optJSONArray("items") ?: JSONArray()
+        val list = (0 until arr.length()).map { ChatMessage.from(arr.getJSONObject(it)) }
+        return res.optLong("seq") to list
+    }
+
+    suspend fun sendChat(code: String, msg: ChatMessage): ChatMessage? {
+        val res = call("/api/kitchen/$code/chat", "POST", JSONObject().put("msg", msg.toJson()))
+            ?: return null
+        if (!res.optBoolean("ok")) return null
+        return res.optJSONObject("msg")?.let { ChatMessage.from(it) }
+    }
+
+    /** 上传聊天图片，返回可访问地址 */
+    suspend fun uploadChatPhoto(code: String, base64: String): String? {
+        val res = call("/api/kitchen/$code/chat/photo", "POST", JSONObject().put("data", base64))
+            ?: return null
+        if (!res.optBoolean("ok")) return null
+        val p = res.optString("path")
+        if (p.isBlank()) return null
+        return url(p)
+    }
+
+    suspend fun fetchUsage(code: String): Usage? {
+        val res = call("/api/kitchen/$code/usage") ?: return null
+        return if (res.optBoolean("ok")) Usage.from(res) else null
+    }
+
+    suspend fun pushCookStep(
+        code: String, orderId: String, stage: String, step: String, combo: Int, heat: Int
+    ): Boolean = call(
+        "/api/kitchen/$code/cook/$orderId/step", "POST",
+        JSONObject().put("stage", stage).put("step", step).put("combo", combo).put("heat", heat)
+    )?.optBoolean("ok") == true
+
+    suspend fun finishCook(
+        code: String, orderId: String, score: Int, grade: String, combo: Int, heat: Int, dishName: String
+    ): Boolean = call(
+        "/api/kitchen/$code/cook/$orderId/finish", "POST",
+        JSONObject().put("score", score).put("grade", grade)
+            .put("combo", combo).put("heat", heat).put("dishName", dishName)
+    )?.optBoolean("ok") == true
 
     suspend fun pushDish(code: String, dish: Dish): Boolean =
         call("/api/kitchen/$code/dish", "POST", JSONObject().put("dish", dish.toJson()))

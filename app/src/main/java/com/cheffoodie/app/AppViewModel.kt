@@ -8,7 +8,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.cheffoodie.app.data.AppEvent
 import com.cheffoodie.app.data.CartLine
+import com.cheffoodie.app.data.ChatMessage
 import com.cheffoodie.app.data.CloudClient
+import com.cheffoodie.app.data.CookState
 import com.cheffoodie.app.data.Dish
 import com.cheffoodie.app.data.Ingredient
 import com.cheffoodie.app.data.Kitchen
@@ -22,6 +24,7 @@ import com.cheffoodie.app.data.PantryPing
 import com.cheffoodie.app.data.Role
 import com.cheffoodie.app.data.Stock
 import com.cheffoodie.app.data.Sound
+import com.cheffoodie.app.data.Usage
 import com.cheffoodie.app.ui.Banner
 import com.cheffoodie.app.ui.Glyph
 import com.cheffoodie.app.ui.Tokens
@@ -42,6 +45,8 @@ sealed interface Route {
     data object Cart : Route
     data object Track : Route
     data object Pantry : Route
+    data object Chat : Route
+    data class CookGame(val orderId: String) : Route
     data object Me : Route
 }
 
@@ -97,6 +102,124 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val pendingSync: Int
         get() = dirtyDishes.size + if (dirtyPantry) 1 else 0
 
+    // —— 聊天 ——
+    /** 本机全量历史。云端只留最近 400 条，这里才是完整的那份，也是备份包的内容 */
+    var chat by mutableStateOf<List<ChatMessage>>(emptyList())
+        private set
+    /** 服务端当前最大 seq，轮询顺手带回来，用来算未读 */
+    var serverChatSeq by mutableStateOf(0L)
+        private set
+    var lastSeenChatSeq by mutableStateOf(0L)
+        private set
+    var chatLoading by mutableStateOf(false)
+        private set
+    val unreadChat: Int
+        get() = (serverChatSeq - lastSeenChatSeq).coerceAtLeast(0).toInt().coerceAtMost(99)
+
+    // —— 口令 ——
+    /** 本机记住的口令（Keystore 加密存的）。空串表示没设过 */
+    var pass by mutableStateOf("")
+        private set
+
+    /** 云端这间厨房上了锁，而本机还没记住口令 → 先让用户输一次 */
+    val needsUnlock: Boolean get() = kitchen.hasPass && pass.isBlank()
+
+    // —— 额度（开发模式） ——
+    var usage by mutableStateOf<Usage?>(null)
+        private set
+    var usageLoading by mutableStateOf(false)
+        private set
+
+    // —— 做菜过程：正在做的那些，供观看端渲染 ——
+    var cookStates by mutableStateOf<Map<String, CookState>>(emptyMap())
+        private set
+
+    /** 做菜小游戏开关：关掉就是原来的「接单 → 完成」两键 */
+    var cookGame by mutableStateOf(store.cookGame)
+        private set
+
+    fun toggleCookGame(on: Boolean) {
+        cookGame = on
+        store.cookGame = on
+    }
+
+    /** 推一步做菜进度，观看端靠它画动画 */
+    fun pushCookStep(orderId: String, stage: String, step: String, combo: Int, heat: Int) {
+        val c = cloud ?: return
+        val code = kitchen.code
+        if (code.isBlank()) return
+        viewModelScope.launch { c.pushCookStep(code, orderId, stage, step, combo, heat) }
+    }
+
+    /** 一单做完：先把成绩推上去，再照常出餐 */
+    fun finishCookGame(orderId: String, score: Int, grade: String, combo: Int, heat: Int, dishName: String) {
+        val c = cloud
+        val code = kitchen.code
+        if (c != null && code.isNotBlank()) {
+            viewModelScope.launch { c.finishCook(code, orderId, score, grade, combo, heat, dishName) }
+        }
+        finishOrder(orderId)
+    }
+
+    // —— Release 发布（开发者模式） ——
+
+    var releaseBusy by mutableStateOf(false)
+        private set
+    var releaseMsg by mutableStateOf("")
+        private set
+    var githubRepo by mutableStateOf(store.githubRepo)
+        private set
+    var hasGithubToken by mutableStateOf(store.loadGithubToken().isNotBlank())
+        private set
+
+    fun saveReleaseConfig(repo: String, token: String) {
+        githubRepo = repo.trim()
+        store.githubRepo = githubRepo
+        if (token.isNotBlank()) {
+            store.saveGithubToken(token)
+            hasGithubToken = true
+        }
+    }
+
+    fun clearGithubToken() {
+        store.saveGithubToken("")
+        hasGithubToken = false
+        releaseMsg = "令牌已清掉"
+    }
+
+    fun releaseHint(msg: String) { releaseMsg = msg }
+
+    /**
+     * 上传一个本地 APK 到 GitHub Release。
+     * 注意：只能传 cloud.server 留空的 public 包，自用包里带着真实云端地址。
+     */
+    fun publishRelease(tag: String, title: String, notes: String, uri: android.net.Uri, fileName: String) {
+        if (releaseBusy) return
+        val token = store.loadGithubToken()
+        if (token.isBlank()) { releaseMsg = "先在上面填访问令牌"; return }
+        if (githubRepo.isBlank()) { releaseMsg = "先填仓库名，形如 用户名/仓库名"; return }
+        releaseBusy = true
+        releaseMsg = "准备中…"
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            try {
+                val bytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching {
+                        ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    }.getOrNull()
+                }
+                if (bytes == null || bytes.isEmpty()) { releaseMsg = "读不到这个文件"; return@launch }
+                val res = com.cheffoodie.app.data.GithubRelease.publish(
+                    token = token, repo = githubRepo, tag = tag.trim().ifBlank { "v1.2.0" },
+                    title = title.ifBlank { tag }, notes = notes, fileName = fileName, apk = bytes
+                ) { stage -> releaseMsg = stage }
+                releaseMsg = if (res.ok) "已发布：${res.url}" else res.message
+            } finally {
+                releaseBusy = false
+            }
+        }
+    }
+
     var stack by mutableStateOf<List<Route>>(initialStack())
         private set
 
@@ -115,6 +238,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var polling = false
 
     init {
+        loadLocalChat()
+        loadStoredPass()
         migratePrices()
         seedPantryIfEmpty()
         startPolling()
@@ -193,13 +318,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // —— 厨房 ——
-    fun createKitchen(name: String) {
+    fun createKitchen(name: String, pass: String = "") {
         val code = randomCode()
-        kitchen = Kitchen(code = code, chefName = name.ifBlank { "厨神" }, isOpen = true)
+        val p = pass.trim()
+        kitchen = Kitchen(
+            code = code, chefName = name.ifBlank { "厨神" }, isOpen = true, hasPass = p.isNotEmpty()
+        )
         nick = name.ifBlank { "厨神" }
         store.nickName = nick
         store.lastCode = code
         store.saveKitchen(kitchen)
+        // 口令自己这一份也留住：备份加密要用它，两台手机得是同一句
+        this.pass = p
+        store.savePass(code, p)
         role = Role.CHEF
         store.role = role
         val seed = seedDishes()
@@ -212,7 +343,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val c = cloud
         if (c != null) {
             viewModelScope.launch {
-                val created = c.createKitchen(kitchen.chefName, code)
+                val created = c.createKitchen(kitchen.chefName, code, p)
                 if (created != null) {
                     lastRev = 0; synced = false
                     seed.forEach { c.pushDish(code, it) }
@@ -249,6 +380,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 } else {
                     applyState(st, notify = false)
                     lastRev = st.rev; synced = true; connected = true
+                    loadLocalChat()
+                    loadStoredPass()
                 }
             }
         }
@@ -258,6 +391,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** 从已有房间进入（记住的厨房） */
     fun enterRemembered() {
         if (kitchen.code.isBlank()) return
+        loadLocalChat()
+        loadStoredPass()
         root(if (role == Role.CHEF) Route.ChefHome else Route.Menu)
         seedPantryIfEmpty()
     }
@@ -767,6 +902,207 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // —— 云端同步 ——
 
+    // —— 聊天 ——
+
+    private fun loadLocalChat() {
+        val code = kitchen.code
+        chat = if (code.isBlank()) emptyList() else store.loadChat(code).sortedBy { it.at }
+    }
+
+    /** 口令从本机读回来（Keystore 解密），换厨房时也要重读 */
+    private fun loadStoredPass() {
+        pass = if (kitchen.code.isBlank()) "" else store.loadPass(kitchen.code)
+    }
+
+    /** 增量拉取：只取 seq 大于本机游标的部分 */
+    fun refreshChat(onDone: (() -> Unit)? = null) {
+        val c = cloud
+        val code = kitchen.code
+        if (c == null || code.isBlank()) { onDone?.invoke(); return }
+        if (chatLoading) { onDone?.invoke(); return }
+        chatLoading = true
+        viewModelScope.launch {
+            try {
+                val cursor = chat.maxOfOrNull { it.seq } ?: 0L
+                val res = c.fetchChat(code, cursor)
+                if (res != null) {
+                    val (seq, list) = res
+                    if (list.isNotEmpty()) {
+                        chat = (chat + list).distinctBy { it.id }.sortedBy { it.at }
+                        store.saveChat(code, chat)
+                    }
+                    if (seq > serverChatSeq) serverChatSeq = seq
+                }
+            } finally {
+                chatLoading = false
+                onDone?.invoke()
+            }
+        }
+    }
+
+    fun markChatSeen() {
+        lastSeenChatSeq = serverChatSeq
+    }
+
+    fun openChat() {
+        loadLocalChat()
+        push(Route.Chat)
+        markChatSeen()
+        refreshChat()
+    }
+
+    fun sendText(text: String) {
+        val t = text.trim()
+        if (t.isBlank()) return
+        enqueue(ChatMessage(from = nick.ifBlank { if (role == Role.CHEF) "厨神" else "吃货" }, kind = "text", text = t))
+    }
+
+    /** 图片先压再传，传成功才落一条图片消息；失败就明确失败，不留半成品 */
+    fun sendImage(bytes: ByteArray) {
+        val c = cloud
+        val code = kitchen.code
+        if (c == null || code.isBlank()) {
+            showBanner(Banner(++bannerSeq, "还没连上云端", "图片需要联网才能发出去", Tokens.Red, Glyph.Close))
+            return
+        }
+        viewModelScope.launch {
+            val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+            val path = c.uploadChatPhoto(code, b64)
+            if (path == null) {
+                showBanner(Banner(++bannerSeq, "图片没传上去", "网速不稳，稍后再试一次", Tokens.Red, Glyph.Close))
+                return@launch
+            }
+            enqueue(
+                ChatMessage(
+                    from = nick.ifBlank { if (role == Role.CHEF) "厨神" else "吃货" },
+                    kind = "image", photo = path, text = ""
+                )
+            )
+        }
+    }
+
+    /** 从相册选一张：复制进私有目录 → 长边 960 / q75 压缩 → 上传 → 落一条图片消息 */
+    fun sendImageFromUri(uri: android.net.Uri) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val path = store.importPhoto(uri) ?: return@launch
+            val bytes = store.compressForUpload(path, maxSide = 960, quality = 75) ?: return@launch
+            store.deletePhoto(path)
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { sendImage(bytes) }
+        }
+    }
+
+    /** 先本机落下（乐观），再推服务端；推失败标红，可重试 */
+    private fun enqueue(m: ChatMessage) {
+        val pending = m.copy(seq = 0L, state = "SENDING", at = System.currentTimeMillis())
+        chat = (chat + pending).sortedBy { it.at }
+        store.saveChat(kitchen.code, chat)
+
+        val c = cloud ?: run {
+            chat = chat.map { if (it.id == pending.id) pending.copy(state = "FAILED") else it }
+            return
+        }
+        viewModelScope.launch {
+            val sent = c.sendChat(kitchen.code, pending)
+            if (sent == null) {
+                chat = chat.map { if (it.id == pending.id) pending.copy(state = "FAILED") else it }
+            } else {
+                chat = (chat.filterNot { it.id == pending.id } + sent)
+                    .distinctBy { it.id }.sortedBy { it.at }
+                if (sent.seq > serverChatSeq) serverChatSeq = sent.seq
+            }
+            store.saveChat(kitchen.code, chat)
+        }
+    }
+
+    fun retryChat(id: String) {
+        val m = chat.firstOrNull { it.id == id && it.state == "FAILED" } ?: return
+        chat = chat.filterNot { it.id == id }
+        enqueue(m)
+    }
+
+    // —— 口令 ——
+
+    fun unlockKitchen(input: String, onResult: (Boolean, String) -> Unit) {
+        val c = cloud
+        val code = kitchen.code
+        if (c == null || code.isBlank()) { onResult(false, "还没连上云端"); return }
+        viewModelScope.launch {
+            val ok = c.unlock(code, input)
+            if (ok) {
+                pass = input
+                store.savePass(code, input)
+                onResult(true, "")
+            } else {
+                onResult(false, "口令不对")
+            }
+        }
+    }
+
+    fun changeKitchenPass(newPass: String, oldPass: String, onResult: (Boolean, String) -> Unit) {
+        val c = cloud
+        val code = kitchen.code
+        if (c == null || code.isBlank()) { onResult(false, "还没连上云端"); return }
+        if (newPass.trim().isEmpty()) { onResult(false, "口令不能为空"); return }
+        if (newPass.codePointCount(0, newPass.length) > 20) { onResult(false, "口令最多 20 个字符"); return }
+        viewModelScope.launch {
+            val ok = c.setPass(code, newPass, oldPass)
+            if (ok) {
+                pass = newPass
+                store.savePass(code, newPass)
+                kitchen = kitchen.copy(hasPass = true)
+                store.saveKitchen(kitchen)
+                onResult(true, "")
+            } else {
+                onResult(false, if (oldPass.isBlank()) "设置失败，检查网络" else "原口令不对")
+            }
+        }
+    }
+
+    // —— 额度 ——
+
+    fun refreshUsage() {
+        val c = cloud
+        val code = kitchen.code
+        if (c == null || code.isBlank() || usageLoading) return
+        usageLoading = true
+        viewModelScope.launch {
+            try {
+                usage = c.fetchUsage(code)
+            } finally {
+                usageLoading = false
+            }
+        }
+    }
+
+    // —— 备份包（加密 + 压缩） ——
+
+    fun exportVaultTo(uri: android.net.Uri): Boolean {
+        val ctx = getApplication<Application>()
+        if (pass.isBlank() || kitchen.code.isBlank()) return false
+        return runCatching {
+            ctx.contentResolver.openOutputStream(uri)?.use { out ->
+                store.exportVault(kitchen.code, pass, out)
+            } ?: false
+        }.getOrDefault(false)
+    }
+
+    fun importVaultFrom(uri: android.net.Uri): List<ChatMessage>? {
+        val ctx = getApplication<Application>()
+        val p = pass.ifBlank { return null }
+        return runCatching {
+            ctx.contentResolver.openInputStream(uri)?.use { store.importVault(p, it) }
+        }.getOrNull()
+    }
+
+    /** 恢复时按 id 合并，不覆盖本机已有的消息 */
+    fun mergeImported(list: List<ChatMessage>): Int {
+        if (list.isEmpty()) return 0
+        val before = chat.map { it.id }.toSet()
+        chat = (chat + list).distinctBy { it.id }.sortedBy { it.at }
+        store.saveChat(kitchen.code, chat)
+        return chat.count { it.id !in before }
+    }
+
     private fun push(op: suspend (CloudClient, String) -> Boolean) {
         val c = cloud ?: return
         val code = kitchen.code
@@ -924,11 +1260,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
 
-        kitchen = kitchen.copy(chefName = st.kitchen.chefName, isOpen = st.kitchen.isOpen)
+        kitchen = kitchen.copy(
+            chefName = st.kitchen.chefName,
+            isOpen = st.kitchen.isOpen,
+            hasPass = st.kitchen.hasPass
+        )
         store.saveDishes(dishes)
         store.saveOrders(orders)
         store.saveKitchen(kitchen)
         store.savePantry(pantry)
+
+        // 聊天：只比对序号，内容走独立接口。在聊天页时顺手把新消息拉下来。
+        if (st.chatSeq > serverChatSeq) {
+            serverChatSeq = st.chatSeq
+            if (current is Route.Chat) refreshChat()
+        }
+        cookStates = st.cook
 
         if (notify) {
             st.events.forEach { e ->
