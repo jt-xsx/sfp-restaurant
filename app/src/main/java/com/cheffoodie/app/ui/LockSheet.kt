@@ -28,8 +28,9 @@ fun UnlockSheet(vm: AppViewModel) {
     var err by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
 
-    // 返回键回角色选择，别把人锁死在弹层里
-    BottomPanel(onDismiss = { vm.backToRolePick() }) {
+    // 返回键 / 点空白：放弃这间房回角色选择。必须连本地房间一起清掉，
+    // 否则 needsUnlock 仍成立，闸门会立刻再弹出来，人就退不出去了
+    BottomPanel(onDismiss = { vm.abandonLockedKitchen() }) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp)) {
             Spacer(Modifier.height(10.dp))
             Text("这间厨房上了锁", style = MaterialTheme.typography.headlineSmall, color = Tokens.Ink)

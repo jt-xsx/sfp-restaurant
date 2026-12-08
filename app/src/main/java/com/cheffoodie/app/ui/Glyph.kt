@@ -20,7 +20,7 @@ import androidx.compose.ui.unit.dp
  * 内联矢量图标：全部用 Canvas 画出，不依赖任何图标库，离线可用。
  * 统一 1.8dp 圆头线条，与暖食系的柔和感一致。
  */
-enum class Glyph { Back, Close, Plus, Minus, Check, Bell, Cart, Pot, List, User, Camera, Pencil, Trash, Clock, Share, Fire, Chevron, Switch, Star }
+enum class Glyph { Back, Close, Plus, Minus, Check, Bell, Cart, Pot, List, User, Camera, Pencil, Trash, Clock, Share, Fire, Chevron, Switch, Star, Lock }
 
 @Composable
 fun GlyphIcon(
@@ -168,6 +168,23 @@ fun GlyphIcon(
                     close()
                 }
                 if (filled) fillPath(p) else strokePath(p)
+            }
+            Glyph.Lock -> {
+                strokePath(Path().apply {
+                    addRoundRect(
+                        androidx.compose.ui.geometry.RoundRect(
+                            Rect(0.22f * s, 0.46f * s, 0.78f * s, 0.84f * s),
+                            androidx.compose.ui.geometry.CornerRadius(s * 0.09f)
+                        )
+                    )
+                })
+                strokePath(Path().apply {
+                    moveTo(0.35f * s, 0.46f * s)
+                    lineTo(0.35f * s, 0.33f * s)
+                    cubicTo(0.35f * s, 0.16f * s, 0.65f * s, 0.16f * s, 0.65f * s, 0.33f * s)
+                    lineTo(0.65f * s, 0.46f * s)
+                })
+                if (filled) drawCircle(tint, s * 0.055f, Offset(0.50f * s, 0.64f * s))
             }
             Glyph.Switch -> {
                 strokePath(Path().apply {

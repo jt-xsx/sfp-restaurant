@@ -232,6 +232,7 @@ fun SetupScreen(vm: AppViewModel) {
     var isChef by remember { mutableStateOf(vm.role != Role.FOODIE) }
     var name by remember { mutableStateOf(vm.nick) }
     var code by remember { mutableStateOf("") }
+    var passDraft by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
 
     Column(
@@ -248,7 +249,8 @@ fun SetupScreen(vm: AppViewModel) {
         Spacer(Modifier.height(6.dp))
 
         Text(
-            if (isChef) "起个名，挂上招牌，再把邀请码发给他。" else "问厨神要那 6 位邀请码，输进来就上桌。",
+            if (isChef) "起个名，挂上招牌，再把邀请码发给他。想上锁就顺手设一句口令。"
+            else "问厨神要那 6 位邀请码；厨房上了锁的话，还要一句口令。",
             style = MaterialTheme.typography.bodyMedium,
             color = Tokens.InkSoft
         )
@@ -276,6 +278,43 @@ fun SetupScreen(vm: AppViewModel) {
             modifier = Modifier.fillMaxWidth()
         )
 
+        if (isChef) {
+            Spacer(Modifier.height(20.dp))
+            Row(
+                Modifier.padding(start = 4.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("厨房口令", style = MaterialTheme.typography.labelMedium, color = Tokens.InkSoft)
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    Modifier.clip(RoundedCornerShape(6.dp)).background(Tokens.SurfaceWarm)
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) { Text("可以不设", color = Tokens.InkFaint, fontSize = 10.sp, fontWeight = FontWeight.SemiBold) }
+            }
+            AppField(
+                value = passDraft,
+                onValueChange = { if (it.codePointCount(0, it.length) <= 20) { passDraft = it; error = null } },
+                placeholder = "留空就不上锁",
+                modifier = Modifier.fillMaxWidth(),
+                trailing = {
+                    if (passDraft.isNotEmpty()) {
+                        Text(
+                            "${passDraft.codePointCount(0, passDraft.length)}/20",
+                            fontSize = 11.sp,
+                            color = Tokens.InkFaint
+                        )
+                    }
+                }
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "这句话既是进厨房的钥匙，也用来加密聊天备份。中文、大小写、符号都行，两边得用同一句。",
+                style = MaterialTheme.typography.bodySmall,
+                color = Tokens.InkFaint,
+                lineHeight = 17.sp
+            )
+        }
+
         if (!isChef) {
             Spacer(Modifier.height(20.dp))
             FieldLabel("厨房邀请码")
@@ -291,7 +330,7 @@ fun SetupScreen(vm: AppViewModel) {
                 }
             )
             Spacer(Modifier.height(8.dp))
-            Text("邀请码由厨神在他的「我的」页面里查看。", style = MaterialTheme.typography.bodySmall, color = Tokens.InkFaint)
+            Text("邀请码由厨神在他的「我的」页面里查看。厨房上锁的话，进去时还会问你要口令。", style = MaterialTheme.typography.bodySmall, color = Tokens.InkFaint)
         }
 
         if (error != null) {
@@ -310,7 +349,7 @@ fun SetupScreen(vm: AppViewModel) {
             enabled = if (isChef) true else code.length == 6,
             onClick = {
                 if (isChef) {
-                    vm.createKitchen(name)
+                    vm.createKitchen(name, passDraft)
                 } else {
                     if (!vm.joinKitchen(code, name)) error = "邀请码要是 6 位哦"
                 }
@@ -327,6 +366,12 @@ fun SetupScreen(vm: AppViewModel) {
             Spacer(Modifier.height(10.dp))
             PerkRow(Glyph.List, "一张自己的菜单", "写菜名、标价、配图，随时上下架")
             PerkRow(Glyph.Share, "一个 6 位邀请码", "发给他，他就能进你的厨房")
+            PerkRow(
+                Glyph.Lock,
+                "一句厨房口令",
+                if (passDraft.isBlank()) "这次没设，之后可以在「我的」里补上"
+                else "已经设好了，邀请码和这句话要一起告诉他"
+            )
             PerkRow(Glyph.Bell, "一个会响的订单台", "有人下单，手机立刻提醒")
         } else {
             TipCard("进去以后菜单是实时同步的，厨神改价你这边立刻能看到。")

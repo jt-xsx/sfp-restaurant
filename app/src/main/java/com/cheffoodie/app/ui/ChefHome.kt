@@ -258,6 +258,18 @@ fun ChefHomeScreen(vm: AppViewModel) {
                             fontWeight = FontWeight.Bold,
                             letterSpacing = 5.sp
                         )
+                        if (vm.kitchen.hasPass) {
+                            Spacer(Modifier.height(6.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                GlyphIcon(Glyph.Lock, Tokens.Gold, size = 12.dp, filled = true)
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    "这间厨房上了锁，口令也要一起告诉他",
+                                    fontSize = 11.sp,
+                                    color = Tokens.InkFaint
+                                )
+                            }
+                        }
                     }
                     Box(
                         Modifier

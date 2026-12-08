@@ -317,6 +317,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         stack = listOf(Route.RolePick)
     }
 
+    /**
+     * 放弃进这间上了锁的厨房。
+     * 光把栈退回角色选择没用 —— needsUnlock 还成立，闸门会立刻又弹出来，人就卡死在里面了。
+     * 所以连本地这间房的状态一起清掉，闸门才真正消失。
+     */
+    fun abandonLockedKitchen() {
+        kitchen = Kitchen()
+        store.saveKitchen(kitchen)
+        dishes = emptyList()
+        orders = emptyList()
+        stack = listOf(Route.RolePick)
+    }
+
     // —— 厨房 ——
     fun createKitchen(name: String, pass: String = "") {
         val code = randomCode()

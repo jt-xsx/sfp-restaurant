@@ -117,8 +117,33 @@ fun AppRoot(vm: AppViewModel) {
 
         RejectSheet(vm)
         ReviewSheet(vm)
-        // 厨房上了锁而本机还没记住口令：先挡住，输对了才看得见菜单
-        if (vm.needsUnlock) UnlockSheet(vm)
+        // 厨房上了锁而本机还没记住口令：先把下面的内容整体盖住（连菜名都不给瞄），再叠口令弹层
+        if (vm.needsUnlock) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .background(Tokens.Cream),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Box(
+                    Modifier
+                        .size(74.dp)
+                        .clip(CircleShape)
+                        .background(Tokens.SurfaceWarm),
+                    contentAlignment = Alignment.Center
+                ) { GlyphIcon(Glyph.Lock, Tokens.Tomato, size = 32.dp, stroke = 2.dp) }
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    "锁着的厨房",
+                    fontSize = 13.sp,
+                    color = Tokens.InkFaint,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 2.sp
+                )
+            }
+            UnlockSheet(vm)
+        }
         if (vm.pendingCustomDish) {
             CustomDishSheet(vm) { vm.pendingCustomDish = false }
         }
