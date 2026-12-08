@@ -92,6 +92,26 @@ function pantryOf(k) {
 
 const STOCKS = ['ENOUGH', 'LOW', 'OUT'];
 
+/** 客户端推上来的食材清单统一过一遍：限长、限条数、字段兜底 */
+function normalizePantry(p, ping) {
+  return {
+    items: (Array.isArray(p.items) ? p.items : [])
+      .slice(0, 60)
+      .map((it) => ({
+        id: String(it.id || ('i' + Math.random().toString(36).slice(2, 9))).slice(0, 24),
+        name: String(it.name || '').trim().slice(0, 16),
+        note: String(it.note || '').slice(0, 24),
+        stock: STOCKS.includes(it.stock) ? it.stock : 'ENOUGH',
+        updatedAt: Number(it.updatedAt) || nowMs()
+      }))
+      .filter((it) => it.name),
+    updatedAt: Number(p.updatedAt) || nowMs(),
+    updatedBy: String(p.updatedBy || '').slice(0, 12),
+    // 提醒记录保留原样：吃货那边还要显示「什么时候催过」
+    ping: ping || null
+  };
+}
+
 function bump(k, type, orderId) {
   k.rev += 1;
   k.events.push({ type, orderId: orderId || null, at: nowMs(), rev: k.rev });
@@ -256,6 +276,18 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { ok: true, rev: k.rev, id: o.id });
     }
 
+    // POST /api/kitchen/:code/order/:id/delete  —— 开发模式下删单，另一端收到事件后一起删
+    if (parts[3] === 'order' && parts[5] === 'delete' && req.method === 'POST') {
+      const id = parts[4];
+      const before = k.orders.length;
+      k.orders = k.orders.filter((x) => x.id !== id);
+      if (k.orders.length === before) {
+        return send(res, 404, { ok: false, error: 'order_not_found' });
+      }
+      bump(k, 'order_deleted', id);
+      return send(res, 200, { ok: true, rev: k.rev });
+    }
+
     // POST /api/kitchen/:code/order/:id/:action
     if (parts[3] === 'order' && parts[5] && req.method === 'POST') {
       const id = parts[4];
@@ -293,25 +325,42 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       const p = body.pantry;
       if (!p || !Array.isArray(p.items)) return send(res, 400, { ok: false, error: 'bad_pantry' });
-      const old = pantryOf(k);
-      k.pantry = {
-        items: p.items
-          .slice(0, 60)
-          .map((it) => ({
-            id: String(it.id || ('i' + Math.random().toString(36).slice(2, 9))).slice(0, 24),
-            name: String(it.name || '').trim().slice(0, 16),
-            note: String(it.note || '').slice(0, 24),
-            stock: STOCKS.includes(it.stock) ? it.stock : 'ENOUGH',
-            updatedAt: Number(it.updatedAt) || nowMs()
-          }))
-          .filter((it) => it.name),
-        updatedAt: Number(p.updatedAt) || nowMs(),
-        updatedBy: String(p.updatedBy || '').slice(0, 12),
-        // 提醒记录保留原样：吃货那边还要显示「什么时候催过」
-        ping: old.ping || null
-      };
+      k.pantry = normalizePantry(p, pantryOf(k).ping);
       bump(k, 'pantry_changed');
       return send(res, 200, { ok: true, rev: k.rev });
+    }
+
+    // POST /api/kitchen/:code/sync  {kitchen, dishes, pantry}
+    // 开发模式下的「同步」：本机为准，整包覆盖菜单与食材，一次推进一个 rev
+    if (parts[3] === 'sync' && parts.length === 4 && req.method === 'POST') {
+      const body = await readBody(req);
+      if (Array.isArray(body.dishes)) {
+        k.dishes = body.dishes
+          .slice(0, 200)
+          .filter((d) => d && d.id && d.name)
+          .map((d) => ({
+            id: String(d.id),
+            name: String(d.name).slice(0, 20),
+            price: Math.max(0, Number(d.price) || 0),
+            category: String(d.category || '其他').slice(0, 8),
+            desc: String(d.desc || '').slice(0, 120),
+            minutes: Math.max(1, Math.min(600, Number(d.minutes) || 15)),
+            art: Number(d.art) || 0,
+            photo: typeof d.photo === 'string' && d.photo.startsWith('http') ? d.photo : null,
+            available: d.available !== false
+          }));
+      }
+      if (body.pantry && Array.isArray(body.pantry.items)) {
+        k.pantry = normalizePantry(body.pantry, pantryOf(k).ping);
+      }
+      if (body.kitchen) {
+        if (typeof body.kitchen.isOpen === 'boolean') k.isOpen = body.kitchen.isOpen;
+        if (typeof body.kitchen.chefName === 'string' && body.kitchen.chefName.trim()) {
+          k.chefName = body.kitchen.chefName.trim().slice(0, 12);
+        }
+      }
+      bump(k, 'menu_changed');
+      return send(res, 200, { ok: true, rev: k.rev, dishes: k.dishes.length });
     }
 
     // POST /api/kitchen/:code/pantry/ping  {by, note}  —— 吃货提醒更新食材

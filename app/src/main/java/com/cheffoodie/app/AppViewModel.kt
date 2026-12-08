@@ -82,6 +82,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var cloudPhotos by mutableStateOf(store.cloudPhotos)
         private set
 
+    /**
+     * 开发模式下的暂存改动：改菜、改食材都只落本机，等用户点「同步」再整包推上去。
+     * 调菜单的时候一次改十来个价，逐条推会把云端刷得满屏 rev，对端横幅也会炸。
+     */
+    var dirtyDishes by mutableStateOf<Set<String>>(emptySet())
+        private set
+    var dirtyPantry by mutableStateOf(false)
+        private set
+    var syncing by mutableStateOf(false)
+        private set
+
+    /** 还有多少处改动没上云（开发模式下才有意义） */
+    val pendingSync: Int
+        get() = dirtyDishes.size + if (dirtyPantry) 1 else 0
+
     var stack by mutableStateOf<List<Route>>(initialStack())
         private set
 
@@ -117,7 +132,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         )
         store.savePantry(pantry)
         val snapshot = pantry
-        push { c, k -> c.pushPantry(k, snapshot) }
+        pushEdits(pantry = true) { c, k -> c.pushPantry(k, snapshot) }
     }
 
     private var bannerSeq = 0L
@@ -265,6 +280,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         dishes = if (exists) dishes.map { if (it.id == dish.id) dish else it } else dishes + dish
         store.saveDishes(dishes)
 
+        // 开发模式：连配图上传也攒到「同步」那一下，避免边调边刷云端
+        if (devMode) {
+            dirtyDishes = dirtyDishes + dish.id
+            return
+        }
+
         val localPhoto = dish.photo
         val hasLocalPhoto = localPhoto != null && !localPhoto.startsWith("http")
         // 本机绝对路径对另一台手机没有意义，推之前先摘掉，对端会回落到插画
@@ -311,14 +332,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         dishes = dishes.filterNot { it.id == id }
         store.saveDishes(dishes)
         cart = cart.filterNot { it.dish.id == id }
-        push { c, k -> c.deleteDish(k, id) }
+        pushEdits(dishIds = setOf(id)) { c, k -> c.deleteDish(k, id) }
     }
 
     fun toggleDish(id: String) {
         dishes = dishes.map { if (it.id == id) it.copy(available = !it.available) else it }
         store.saveDishes(dishes)
         val changed = dishes.firstOrNull { it.id == id }
-        if (changed != null) push { c, k -> c.pushDish(k, changed) }
+        if (changed != null) pushEdits(dishIds = setOf(id)) { c, k -> c.pushDish(k, changed) }
     }
 
     fun dishById(id: String): Dish? = dishes.firstOrNull { it.id == id }
@@ -333,7 +354,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         )
         store.savePantry(pantry)
         val snapshot = pantry
-        push { c, k -> c.pushPantry(k, snapshot) }
+        pushEdits(pantry = true) { c, k -> c.pushPantry(k, snapshot) }
         if (!silent) Sound.play(Sound.Cue.TAP, force = soundOn)
     }
 
@@ -570,6 +591,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    /** 开发模式专用：清掉一条订单记录（测试数据、误单），两端都会同步消失 */
+    fun deleteOrder(orderId: String) {
+        if (!devMode) return
+        val o = orders.firstOrNull { it.id == orderId } ?: return
+        orders = orders.filterNot { it.id == orderId }
+        store.saveOrders(orders)
+        push { c, k -> c.deleteOrder(k, orderId) }
+        showBanner(
+            Banner(
+                ++bannerSeq,
+                "订单已删除",
+                "${o.fromName} 那单（${o.items.firstOrNull()?.name ?: "—"}）已经清掉",
+                Tokens.Red,
+                Glyph.Trash
+            )
+        )
+    }
+
     /** 吃货给已完成的订单打分 */
     fun reviewOrder(orderId: String, stars: Int, text: String) {
         if (stars < 1) return
@@ -662,19 +701,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (soundOn) Sound.play(Sound.Cue.ACCEPT, force = true)
     }
 
-    /** 开发模式：关掉时连带收回依赖它的实验开关 */
+    /** 开发模式：关掉时连带收回依赖它的实验开关，并把攒着的改动推上去 */
     fun toggleDevMode(on: Boolean) {
+        val wasOn = devMode
         devMode = on
         store.devMode = on
         if (!on) {
             cloudPhotos = false
             store.cloudPhotos = false
+            if (wasOn && pendingSync > 0) syncNow()
         }
         showBanner(
             Banner(
                 ++bannerSeq,
                 if (on) "开发模式已开" else "开发模式已关",
-                if (on) "设置里多了实验性选项" else "实验性选项已收起",
+                if (on) "改动先存本机，点「同步到云端」才推上去" else "改一处推一处，实验性选项已收起",
                 Tokens.InkSoft,
                 Glyph.Switch
             )
@@ -719,6 +760,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         pantry = Pantry()
         cloudPhotos = false
         devMode = false
+        dirtyDishes = emptySet()
+        dirtyPantry = false
         root(Route.RolePick)
     }
 
@@ -729,6 +772,85 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val code = kitchen.code
         if (code.isBlank()) return
         viewModelScope.launch { connected = op(c, code) }
+    }
+
+    /**
+     * 菜单/食材这类「边改边看」的数据：日常模式即时推，
+     * 开发模式先记账，等 syncNow() 一次推完。
+     */
+    private fun pushEdits(
+        dishIds: Set<String> = emptySet(),
+        pantry: Boolean = false,
+        op: suspend (CloudClient, String) -> Boolean
+    ) {
+        if (devMode) {
+            if (dishIds.isNotEmpty()) dirtyDishes = dirtyDishes + dishIds
+            if (pantry) dirtyPantry = true
+            return
+        }
+        push(op)
+    }
+
+    /**
+     * 开发模式的「同步」：把本机的菜单、食材、厨房状态整包覆盖到云端。
+     * 开发模式下照片也不自动传，这里顺手把本地图补传上去，再一次性提交。
+     */
+    fun syncNow() {
+        if (syncing) return
+        val c = cloud
+        val code = kitchen.code
+        if (c == null || code.isBlank()) {
+            showBanner(
+                Banner(++bannerSeq, "没连上云端", "先去「云端同步」里填一下服务器地址", Tokens.Red, Glyph.Close)
+            )
+            return
+        }
+        val pendingDishIds = dirtyDishes
+        val pendingPantry = dirtyPantry
+        viewModelScope.launch {
+            syncing = true
+            // 本地文件路径对别的手机没意义：开了照片上云就现传，没开就摘掉
+            val prepared = dishes.map { d ->
+                val p = d.photo
+                if (p == null || p.startsWith("http")) {
+                    d
+                } else if (cloudPhotos) {
+                    val bytes = store.compressForUpload(p)
+                    val url = bytes?.let {
+                        c.uploadPhoto(code, android.util.Base64.encodeToString(it, android.util.Base64.NO_WRAP))
+                    }
+                    d.copy(photo = url)
+                } else {
+                    d.copy(photo = null)
+                }
+            }
+            if (prepared != dishes) {
+                dishes = prepared
+                store.saveDishes(dishes)
+            }
+            val ok = c.syncAll(code, kitchen, prepared, pantry)
+            syncing = false
+            if (ok) {
+                dirtyDishes = dirtyDishes - pendingDishIds
+                if (pendingPantry) dirtyPantry = false
+                connected = true
+                showBanner(
+                    Banner(
+                        ++bannerSeq,
+                        "已同步到云端",
+                        "${prepared.size} 道菜、${pantry.items.size} 样食材都上去了",
+                        Tokens.Green,
+                        Glyph.Check
+                    )
+                )
+                Sound.play(Sound.Cue.CHIME, force = soundOn)
+            } else {
+                connected = false
+                showBanner(
+                    Banner(++bannerSeq, "同步失败", "网络或者云端地址有问题，改动还留在本机", Tokens.Red, Glyph.Close)
+                )
+            }
+        }
     }
 
     private fun startPolling() {
@@ -764,11 +886,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 服务端为准，但保留本地刚写入、尚未推送成功的条目 */
     private fun applyState(st: KitchenState, notify: Boolean) {
-        val serverDishIds = st.dishes.map { it.id }.toSet()
-        val localById = dishes.associateBy { it.id }
-        dishes = st.dishes.map { remote ->
-            localById[remote.id]?.let { mergeDish(it, remote) } ?: remote
-        } + dishes.filter { it.id !in serverDishIds }
+        // 开发模式下有攒着没同步的改动时，云端那份还是旧的，别拿它把本机改过的盖回去
+        val stagedMenu = devMode && dirtyDishes.isNotEmpty()
+        val stagedPantry = devMode && dirtyPantry
+
+        if (!stagedMenu) {
+            val serverDishIds = st.dishes.map { it.id }.toSet()
+            val localById = dishes.associateBy { it.id }
+            dishes = st.dishes.map { remote ->
+                localById[remote.id]?.let { mergeDish(it, remote) } ?: remote
+            } + dishes.filter { it.id !in serverDishIds }
+        }
+
+        // 另一端删掉的订单，这边也要跟着消失
+        val removedOrders = st.events
+            .filter { it.type == AppEvent.ORDER_DELETED }
+            .mapNotNull { it.orderId }
+            .toSet()
+        if (removedOrders.isNotEmpty()) orders = orders.filterNot { it.id in removedOrders }
 
         val byId = st.orders.associateBy { it.id }
         val localIds = orders.map { it.id }.toSet()
@@ -777,13 +912,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             .sortedByDescending { it.createdAt }
 
         // 刚改完还没来得及推上去的食材，别被旧快照盖回去
-        if (st.pantry.updatedAt >= pantry.updatedAt) {
-            pantry = st.pantry
-        } else if (role == Role.CHEF) {
-            // 本地更新、云端还旧（比如换了服务器或推送失败过一次），补推一把
-            val snapshot = pantry
-            viewModelScope.launch {
-                cloud?.let { c -> connected = c.pushPantry(kitchen.code, snapshot) }
+        if (!stagedPantry) {
+            if (st.pantry.updatedAt >= pantry.updatedAt) {
+                pantry = st.pantry
+            } else if (role == Role.CHEF && !devMode) {
+                // 本地更新、云端还旧（比如换了服务器或推送失败过一次），补推一把
+                val snapshot = pantry
+                viewModelScope.launch {
+                    cloud?.let { c -> connected = c.pushPantry(kitchen.code, snapshot) }
+                }
             }
         }
 
@@ -880,7 +1017,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val byId = changed.associateBy { it.id }
             dishes = dishes.map { byId[it.id] ?: it }
             store.saveDishes(dishes)
-            push { c, k -> changed.all { c.pushDish(k, it) } }
+            pushEdits(dishIds = byId.keys) { c, k -> changed.all { c.pushDish(k, it) } }
         }
         store.menuVersion = PRICE_VERSION
     }

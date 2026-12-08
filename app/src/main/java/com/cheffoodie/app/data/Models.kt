@@ -157,6 +157,7 @@ data class AppEvent(val type: String, val orderId: String?, val at: Long) {
         const val REVIEWED = "reviewed"
         const val PANTRY_CHANGED = "pantry_changed"
         const val PANTRY_PING = "pantry_ping"
+        const val ORDER_DELETED = "order_deleted"
 
         fun from(o: JSONObject) = AppEvent(
             o.optString("type"), if (o.isNull("orderId")) null else o.optString("orderId"), o.optLong("at")

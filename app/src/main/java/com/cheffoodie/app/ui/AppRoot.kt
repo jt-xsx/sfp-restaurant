@@ -2,6 +2,7 @@ package com.cheffoodie.app.ui
 
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -44,6 +45,21 @@ private data class TabSpec(val label: String, val glyph: Glyph, val route: Route
 fun AppRoot(vm: AppViewModel) {
     val cur = vm.current
     val isChef = vm.role == Role.CHEF
+
+    // 返回键 / 右滑手势：先关弹层，再按栈退回上一页，只有站在首页根部才真的退出
+    val homeRoute = if (isChef) Route.ChefHome else Route.Menu
+    val canGoBack = vm.stack.size > 1 ||
+        cur != homeRoute ||
+        vm.pendingReject != null || vm.pendingReview != null || vm.pendingCustomDish
+    BackHandler(enabled = canGoBack) {
+        when {
+            vm.pendingReject != null -> vm.pendingReject = null
+            vm.pendingReview != null -> vm.pendingReview = null
+            vm.pendingCustomDish -> vm.pendingCustomDish = false
+            vm.stack.size > 1 -> vm.pop()
+            else -> vm.root(homeRoute)
+        }
+    }
 
     val chefTabs = listOf(
         TabSpec("厨房", Glyph.Pot, Route.ChefHome),

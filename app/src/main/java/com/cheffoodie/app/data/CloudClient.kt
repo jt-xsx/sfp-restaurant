@@ -130,6 +130,23 @@ class CloudClient(server: String) {
             JSONObject().put("by", by).put("note", note)
         )?.optBoolean("ok") == true
 
+    /**
+     * 开发模式的整包同步：本机的菜单、食材、厨房状态一次覆盖到云端。
+     * 逐条推会把 rev 刷成几十次，对端横幅会连环炸，这里走一个接口解决。
+     */
+    suspend fun syncAll(code: String, kitchen: Kitchen, dishes: List<Dish>, pantry: Pantry): Boolean {
+        val body = JSONObject()
+            .put("kitchen", kitchen.toJson())
+            .put("dishes", JSONArray().apply { dishes.forEach { put(it.toJson()) } })
+            .put("pantry", pantry.toJson())
+        return call("/api/kitchen/$code/sync", "POST", body)?.optBoolean("ok") == true
+    }
+
+    /** 开发模式下删一条订单 */
+    suspend fun deleteOrder(code: String, orderId: String): Boolean =
+        call("/api/kitchen/$code/order/$orderId/delete", "POST", JSONObject())
+            ?.optBoolean("ok") == true
+
     suspend fun setKitchen(code: String, isOpen: Boolean, chefName: String): Boolean =
         call(
             "/api/kitchen/$code/open", "POST",

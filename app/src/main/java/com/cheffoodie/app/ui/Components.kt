@@ -1,5 +1,6 @@
 package com.cheffoodie.app.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -488,6 +489,8 @@ fun BottomPanel(
     onDismiss: () -> Unit,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    // 返回键 / 右滑先关浮层，而不是把整个页面退掉
+    BackHandler(enabled = true) { onDismiss() }
     Box(
         Modifier
             .fillMaxSize()

@@ -17,10 +17,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -43,6 +45,8 @@ import com.cheffoodie.app.data.OrderStatus
 @Composable
 fun ChefOrdersScreen(vm: AppViewModel) {
     var tab by remember { mutableIntStateOf(0) }
+    // 开发模式下才允许删单，先弹一次确认，免得顺手点掉
+    var pendingDelete by remember { mutableStateOf<Order?>(null) }
     val pending = vm.orders.filter { it.status == OrderStatus.PENDING }
     val cooking = vm.orders.filter { it.status == OrderStatus.ACCEPTED }
     val done = vm.orders.filter { it.status == OrderStatus.DONE || it.status == OrderStatus.REJECTED }
@@ -61,6 +65,22 @@ fun ChefOrdersScreen(vm: AppViewModel) {
             TabSeg("待接单", pending.size, tab == 0, Modifier.weight(1f)) { tab = 0 }
             TabSeg("制作中", cooking.size, tab == 1, Modifier.weight(1f)) { tab = 1 }
             TabSeg("已结束", done.size, tab == 2, Modifier.weight(1f)) { tab = 2 }
+        }
+        if (vm.devMode) {
+            Spacer(Modifier.height(10.dp))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFFF6F1EC))
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                GlyphIcon(Glyph.Trash, Tokens.Red, size = 14.dp)
+                Spacer(Modifier.width(8.dp))
+                Text("开发模式：卡片右上角可以直接删单，两端一起消失", fontSize = 11.5.sp, color = Tokens.InkSoft)
+            }
         }
         Spacer(Modifier.height(14.dp))
 
@@ -89,12 +109,38 @@ fun ChefOrdersScreen(vm: AppViewModel) {
                         onAccept = { vm.acceptOrder(o.id) },
                         onReject = { vm.pendingReject = o.id },
                         onFinish = { vm.finishOrder(o.id) },
-                        artFor = { id -> vm.dishById(id)?.art ?: 0 }
+                        artFor = { id -> vm.dishById(id)?.art ?: 0 },
+                        onDelete = if (vm.devMode) ({ pendingDelete = o }) else null
                     )
                     Spacer(Modifier.height(12.dp))
                 }
                 item { Spacer(Modifier.height(12.dp)) }
             }
+        }
+
+        pendingDelete?.let { o ->
+            AlertDialog(
+                onDismissRequest = { pendingDelete = null },
+                title = { Text("删掉这条订单？", color = Tokens.Ink) },
+                text = {
+                    Text(
+                        "「${o.items.joinToString("、") { it.name }.take(24)}」会从两台手机上一起消失。" +
+                            "用来清测试单和误单，日常不需要。",
+                        color = Tokens.InkSoft,
+                        fontSize = 14.sp
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        vm.deleteOrder(o.id)
+                        pendingDelete = null
+                    }) { Text("删除", color = Tokens.Red, fontWeight = FontWeight.SemiBold) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingDelete = null }) { Text("算了", color = Tokens.InkSoft) }
+                },
+                containerColor = Color.White
+            )
         }
     }
 }
@@ -135,7 +181,9 @@ fun ChefOrderCard(
     onAccept: () -> Unit,
     onReject: () -> Unit,
     onFinish: () -> Unit,
-    artFor: (String) -> Int = { 0 }
+    artFor: (String) -> Int = { 0 },
+    /** 开发模式才给：删掉这条订单 */
+    onDelete: (() -> Unit)? = null
 ) {
     SoftCard(Modifier.fillMaxWidth(), padding = 16.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -152,6 +200,17 @@ fun ChefOrderCard(
                 OrderStatus.ACCEPTED -> Tag("制作中", Tokens.Green, Tokens.GreenSoft)
                 OrderStatus.DONE -> Tag("已完成", Tokens.InkSoft, Tokens.SurfaceWarm)
                 OrderStatus.REJECTED -> Tag("已拒绝", Tokens.Red, Tokens.RedSoft)
+            }
+            if (onDelete != null) {
+                Spacer(Modifier.width(7.dp))
+                Box(
+                    Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(Tokens.RedSoft)
+                        .clickable(onClick = onDelete),
+                    contentAlignment = Alignment.Center
+                ) { GlyphIcon(Glyph.Trash, Tokens.Red, size = 15.dp) }
             }
         }
 
