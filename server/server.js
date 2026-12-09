@@ -288,7 +288,9 @@ function readBody(req) {
 }
 
 function publicKitchen(k) {
-  return { code: k.code, chefName: k.chefName, isOpen: k.isOpen };
+  // hasPass 必须跟着 kitchen 一起走：客户端每 2 秒拉一次状态，
+  // 缺了这个字段就会把本机「已上锁」的记忆覆盖成「没上锁」。
+  return { code: k.code, chefName: k.chefName, isOpen: k.isOpen, hasPass: !!(k.pass && k.pass.hash) };
 }
 
 // ---------- 路由 ----------
@@ -364,7 +366,22 @@ const server = http.createServer(async (req, res) => {
 
     let k = findKitchenByPassKey(passKey(raw));
 
-    // 兜底：口令即房间之前建的厨房，用户手里只有 6 位码
+    // 兜底一：口令即房间之前建的厨房只有哈希、没有索引键。
+    // 逐间验一次（家庭级几十间，最坏几百毫秒），验过就顺手把索引补上，下次直接命中。
+    if (!k) {
+      for (const code of Object.keys(db.kitchens)) {
+        const cand = db.kitchens[code];
+        if (!cand || !cand.pass || !cand.pass.hash || cand.pass.key) continue;
+        if (verifyPass(cand, raw)) {
+          cand.pass.key = passKey(raw);
+          save();
+          k = cand;
+          break;
+        }
+      }
+    }
+
+    // 兜底二：口令即房间之前建的厨房，用户手里只有 6 位码
     if (!k && looksLikeLegacyCode(raw)) {
       const legacy = db.kitchens[raw.toUpperCase()];
       if (legacy && !(legacy.pass && legacy.pass.hash)) k = legacy;

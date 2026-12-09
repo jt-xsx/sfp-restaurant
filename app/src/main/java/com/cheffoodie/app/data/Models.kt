@@ -262,7 +262,13 @@ data class KitchenState(
     val chatSeq: Long = 0,
     val cook: Map<String, CookState> = emptyMap(),
     val rev: Long = 0,
-    val events: List<AppEvent> = emptyList()
+    val events: List<AppEvent> = emptyList(),
+    /**
+     * 服务端有没有明确回答「这间房上没上锁」。
+     * null = 服务端没说（老版本、或字段缺失），此时不能拿它覆盖本机已有的记忆，
+     * 否则每 2 秒一次的轮询会把「已设口令」冲成「没设」。
+     */
+    val hasPassOverride: Boolean? = null
 )
 
 /** 一条聊天消息。seq 由服务端自增，客户端用它做增量拉取的去重键 */

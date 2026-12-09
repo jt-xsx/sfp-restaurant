@@ -161,9 +161,16 @@ class CloudClient(server: String) {
                 cookObj.optJSONObject(id)?.let { put(id, CookState.from(it)) }
             }
         }
+        val kJson = res.getJSONObject("kitchen")
+        // 老服务端不回 hasPass；只有它明确说了，才允许覆盖本机记住的状态
+        val hasPassOverride = when {
+            kJson.has("hasPass") -> kJson.optBoolean("hasPass", false)
+            res.has("hasPass") -> res.optBoolean("hasPass", false)
+            else -> null
+        }
         return KitchenState(
-            kitchen = Kitchen.from(res.getJSONObject("kitchen"))
-                .copy(hasPass = res.optBoolean("hasPass", false)),
+            kitchen = Kitchen.from(kJson),
+            hasPassOverride = hasPassOverride,
             dishes = (0 until dishesArr.length()).map { Dish.from(dishesArr.getJSONObject(it)) },
             orders = (0 until ordersArr.length()).map { Order.from(ordersArr.getJSONObject(it)) },
             pantry = Pantry.from(res.optJSONObject("pantry")),

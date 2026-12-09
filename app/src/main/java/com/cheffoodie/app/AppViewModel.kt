@@ -1307,7 +1307,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         kitchen = kitchen.copy(
             chefName = st.kitchen.chefName,
             isOpen = st.kitchen.isOpen,
-            hasPass = st.kitchen.hasPass
+            // 服务端没明确回话时保持本机记忆：老服务端缺 hasPass 字段，
+            // 照搬 false 会让「我的」页一直显示「口令还没设置」
+            hasPass = st.hasPassOverride ?: kitchen.hasPass
         )
         store.saveDishes(dishes)
         store.saveOrders(orders)
