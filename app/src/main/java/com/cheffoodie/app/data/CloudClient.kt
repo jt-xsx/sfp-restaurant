@@ -15,8 +15,11 @@ import java.net.URLEncoder
 /**
  * 云端厨房客户端：HttpURLConnection + org.json，零第三方依赖。
  * 服务端是唯一真相，客户端只做乐观更新，随后由轮询校正。
+ *
+ * 每个请求都带口令指纹（X-Pass-Key），服务端据此放行数据与写入。
+ * 指纹是一次 sha256 的内存比对，不碰 scrypt —— 2 秒轮询也不会压 CPU。
  */
-class CloudClient(server: String) {
+class CloudClient(server: String, private val passKeyProvider: () -> String = { "" }) {
 
     private val host: String
     private val share: String?
@@ -71,6 +74,8 @@ class CloudClient(server: String) {
                 connectTimeout = 8000
                 readTimeout = 8000
                 setRequestProperty("Accept", "application/json")
+                val pk = passKeyProvider()
+                if (pk.isNotEmpty()) setRequestProperty("X-Pass-Key", pk)
                 if (body != null) {
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -311,6 +316,25 @@ class CloudClient(server: String) {
         )?.optBoolean("ok") == true
 
     companion object {
+        /**
+         * 口令指纹：sha256(NFKC(trim(口令))) 的前 32 位十六进制。
+         * 必须和服务端 passKey() 逐位一致 —— 少一位、差一个归一化，就会出现
+         * 「app 里能进、接口全 401」这种最难查的错。
+         */
+        fun fingerprint(pass: String): String {
+            val p = java.text.Normalizer.normalize(pass.trim(), java.text.Normalizer.Form.NFKC)
+            if (p.isEmpty()) return ""
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(p.toByteArray(Charsets.UTF_8))
+            val sb = StringBuilder(64)
+            digest.forEach { b ->
+                val v = b.toInt() and 0xFF
+                if (v < 16) sb.append('0')
+                sb.append(Integer.toHexString(v))
+            }
+            return sb.substring(0, 32)
+        }
+
         /**
          * 默认云端厨房地址由构建注入（local.properties 的 cloud.server）。
          * 地址里带的是自己的部署分享码，属于私有配置，开源仓库里不写死。

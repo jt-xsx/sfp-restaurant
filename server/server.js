@@ -44,6 +44,8 @@ const CHAT_KEEP = 400;
 const CHAT_TEXT_MAX = 600;          // 单条消息字数上限
 const CHAT_PHOTO_MAX_BYTES = 400_000; // 聊天图比菜品图小：客户端压到 ~200KB
 const PASS_MAX_LEN = 20;
+// 管理类接口（清库）的令牌：只在环境变量里，不进代码、不进仓库
+const ADMIN_TOKEN = String(process.env.ADMIN_TOKEN || '');
 
 
 let db = { kitchens: {} };
@@ -154,6 +156,34 @@ function passKey(pass) {
   const p = normalizePass(pass);
   if (!p) return '';
   return crypto.createHash('sha256').update(p, 'utf8').digest('hex').slice(0, 32);
+}
+
+/**
+ * 请求带的口令指纹：优先 header，图片之类带不了自定义头的场景退化成查询参数。
+ * 指纹 = sha256(NFKC(口令)) 的前 32 位十六进制，和 pass.key 同一算法，
+ * 所以比对是 O(1) 字符串比较 —— 轮询每 2 秒一次，绝不能再跑 scrypt。
+ */
+function requestPassKey(req, url) {
+  return String(req.headers['x-pass-key'] || url.searchParams.get('t') || '').trim().toLowerCase();
+}
+
+/**
+ * 数据门禁。返回 null 表示放行，否则返回要回给客户端的错误体。
+ * 之前只有 UI 门禁：知道 6 位码的人直接 curl 就能读走菜单、订单和聊天，甚至删单。
+ * - 没设口令的老厨房：放行（迁移期兼容）
+ * - 只有 hash 没有索引键：要求先走一次 /open 或 /unlock 把索引补上，不回数据
+ */
+function checkPass(k, req, url) {
+  if (!k.pass || !k.pass.hash) return null;
+  if (!k.pass.key) return { error: 'pass_migrate', message: '这间厨房要重新进一次' };
+  const got = requestPassKey(req, url);
+  if (!got) return { error: 'pass_required', message: '这间厨房认口令' };
+  const want = String(k.pass.key);
+  const a = Buffer.from(got);
+  const b = Buffer.from(want);
+  // 定长比较，避免逐字符短路泄露前缀
+  if (a.length !== b.length) return { error: 'bad_pass', message: '口令不对' };
+  return crypto.timingSafeEqual(a, b) ? null : { error: 'bad_pass', message: '口令不对' };
 }
 
 /** 按口令索引键反查厨房。家庭级用量，几十间房遍历一遍比维护两张表更不容易出错 */
@@ -277,7 +307,7 @@ function send(res, status, obj) {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
     'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'content-type',
+    'Access-Control-Allow-Headers': 'content-type, x-pass-key',
     'Access-Control-Allow-Methods': 'GET,POST,DELETE,OPTIONS'
   });
   res.end(body);
@@ -320,8 +350,13 @@ const server = http.createServer(async (req, res) => {
   // 只删没有 pass.key 的老房，新架构建的厨房一律不动（误调也伤不到现在的数据）。
   if (url.pathname === '/api/admin/purge-legacy' && req.method === 'POST') {
     const body = await readBody(req);
-    if (body.confirm !== 'PURGE-LEGACY') {
-      return send(res, 400, { ok: false, error: 'confirm_required', message: '要清空旧数据请传 confirm=PURGE-LEGACY' });
+    // 清库不能拿一个写在开源代码里的固定字符串当钥匙。
+    // 部署时配 ADMIN_TOKEN 才能用；没配就直接关闭（迁移已做完，平时用不到）。
+    if (!ADMIN_TOKEN) {
+      return send(res, 403, { ok: false, error: 'admin_disabled', message: '这个环境没配 ADMIN_TOKEN，清库接口已关闭' });
+    }
+    if (String(req.headers['x-admin-token'] || body.token || '') !== ADMIN_TOKEN) {
+      return send(res, 403, { ok: false, error: 'bad_admin_token', message: '管理令牌不对' });
     }
     const doomed = Array.isArray(body.codes)
       // 指定了码就只动这几间（清理自己建的测试房用）
@@ -441,6 +476,14 @@ const server = http.createServer(async (req, res) => {
     const k = db.kitchens[code];
     if (!k) return send(res, 404, { ok: false, error: 'kitchen_not_found' });
 
+    // 门禁：除了「进门校验」和「改口令」这两条自带口令证明的，其余一律要指纹。
+    // 数据接口和写接口都要 —— 只锁读不锁写等于没锁。
+    const selfProven = parts[3] === 'unlock' || parts[3] === 'pass';
+    if (!selfProven) {
+      const deny = checkPass(k, req, url);
+      if (deny) return send(res, 401, { ok: false, ...deny });
+    }
+
     // GET /api/kitchen/:code?since=n
     if (parts.length === 3 && req.method === 'GET') {
       const since = Number(url.searchParams.get('since') || 0);
@@ -465,6 +508,12 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       if (!verifyPass(k, body.pass)) {
         return send(res, 401, { ok: false, error: 'bad_pass', message: '口令不对' });
+      }
+      // 老厨房只有哈希没有索引键：这次校验通过正好把索引补上，
+      // 之后这个房间的每条请求才能走指纹比对（否则一律 pass_migrate）
+      if (k.pass && k.pass.hash && !k.pass.key) {
+        k.pass.key = passKey(body.pass);
+        save();
       }
       return send(res, 200, { ok: true, hasPass: !!(k.pass && k.pass.hash) });
     }

@@ -121,8 +121,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var pass by mutableStateOf("")
         private set
 
-    /** 云端这间厨房上了锁，而本机还没记住口令 → 先让用户输一次 */
-    val needsUnlock: Boolean get() = kitchen.hasPass && pass.isBlank()
+    /**
+     * 云端这间厨房上了锁，而本机还没记住口令 → 先让用户输一次。
+     * passRejected 是「本机记的口令被服务端拒了」：对方在别的设备上换了口令，
+     * 这时不能装作没事继续轮询，得重新问一次，否则整个界面永远空白。
+     */
+    var passRejected by mutableStateOf(false)
+        private set
+    val needsUnlock: Boolean get() = kitchen.hasPass && (pass.isBlank() || passRejected)
 
     /**
      * 云端明确回 404：这间厨房真的不在了（被清掉、或者换了服务器）。
@@ -239,7 +245,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** 是否正在开「点一道菜单外的菜」弹层 */
     var pendingCustomDish by mutableStateOf(false)
 
-    private var cloud: CloudClient? = if (serverUrl.isNotBlank()) CloudClient(serverUrl) else null
+    private var cloud: CloudClient? =
+        if (serverUrl.isNotBlank()) CloudClient(serverUrl) { CloudClient.fingerprint(pass) } else null
     private var lastRev = 0L
     private var synced = false
     private var polling = false
@@ -376,6 +383,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             store.saveKitchen(kitchen)
             // 口令自己这一份也留住：备份加密要用它，两台手机得是同一句
             pass = p
+            passRejected = false
             store.savePass(r.code, p)
             role = Role.CHEF
             store.role = role
@@ -422,6 +430,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             store.lastCode = r.code
             store.saveKitchen(kitchen)
             pass = p
+            passRejected = false
             store.savePass(r.code, p)
             role = Role.FOODIE
             store.role = role
@@ -926,7 +935,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun setServer(url: String) {
         serverUrl = url.trim()
         store.serverUrl = serverUrl
-        cloud = if (serverUrl.isBlank()) null else CloudClient(serverUrl)
+        cloud = if (serverUrl.isBlank()) null else CloudClient(serverUrl) { CloudClient.fingerprint(pass) }
         connected = false
         lastRev = 0; synced = false
     }
@@ -1092,6 +1101,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             when {
                 r.ok && r.code == code -> {
                     pass = p
+                    passRejected = false
                     store.savePass(code, p)
                     onResult(true, "")
                 }
@@ -1113,6 +1123,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val res = c.setPassDetailed(code, np, op)
             if (res.ok) {
                 pass = np
+                passRejected = false
                 store.savePass(code, np)
                 kitchen = kitchen.copy(hasPass = true)
                 store.saveKitchen(kitchen)
@@ -1276,9 +1287,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 if (st == null) {
                     // 404 才算「厨房没了」；断网、超时是 0，等下一次轮询自己恢复
                     if (status == 404) kitchenGone = true
+                    // 401 = 本机记的口令被服务端拒了（对方换了口令，或本机的已经过期）
+                    if (status == 401 && pass.isNotBlank()) passRejected = true
                     connected = false
                 } else {
                     if (kitchenGone) kitchenGone = false
+                    if (passRejected) passRejected = false
                     applyState(st, notify = synced)
                     lastRev = st.rev
                     synced = true
