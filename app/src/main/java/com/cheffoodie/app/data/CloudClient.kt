@@ -149,9 +149,22 @@ class CloudClient(server: String) {
         else PassResult(false, error = json?.optString("message").orEmpty())
     }
 
-    suspend fun pull(code: String, since: Long): KitchenState? {
-        val res = call("/api/kitchen/$code", query = mapOf("since" to since.toString())) ?: return null
-        if (!res.optBoolean("ok")) return null
+    suspend fun pull(code: String, since: Long): KitchenState? = pullDetailed(code, since).second
+
+    /**
+     * 带状态码的拉取。
+     * 轮询要区分「网络暂时不通」和「这间厨房在云端真的没了」：
+     * 前者等一会儿就好，后者得让人知道并重新开一间，不能一直显示本机缓存装作没事。
+     */
+    suspend fun pullDetailed(code: String, since: Long): Pair<Int, KitchenState?> {
+        val (status, res) = callDetailed(
+            "/api/kitchen/$code", "GET", null, mapOf("since" to since.toString())
+        )
+        if (status !in 200..299 || res == null || !res.optBoolean("ok")) return status to null
+        return status to parseState(res)
+    }
+
+    private fun parseState(res: JSONObject): KitchenState {
         val dishesArr = res.optJSONArray("dishes") ?: JSONArray()
         val ordersArr = res.optJSONArray("orders") ?: JSONArray()
         val eventsArr = res.optJSONArray("events") ?: JSONArray()

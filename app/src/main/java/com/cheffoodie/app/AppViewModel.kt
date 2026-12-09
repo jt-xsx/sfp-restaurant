@@ -124,6 +124,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** 云端这间厨房上了锁，而本机还没记住口令 → 先让用户输一次 */
     val needsUnlock: Boolean get() = kitchen.hasPass && pass.isBlank()
 
+    /**
+     * 云端明确回 404：这间厨房真的不在了（被清掉、或者换了服务器）。
+     * 不清掉本机记录的话，界面会一直拿本地缓存装作一切正常，发什么都失败。
+     */
+    var kitchenGone by mutableStateOf(false)
+        private set
+
     // —— 额度（开发模式） ——
     var usage by mutableStateOf<Usage?>(null)
         private set
@@ -323,6 +330,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         store.saveKitchen(kitchen)
         dishes = emptyList()
         orders = emptyList()
+        stack = listOf(Route.RolePick)
+    }
+
+    /**
+     * 忘掉本机这间已经不在云端的厨房，回到「开一间 / 进一间」。
+     * 口令一起清：它既是门牌也是备份密钥，留着只会让人以为还能打开旧房。
+     */
+    fun forgetGoneKitchen() {
+        kitchen = Kitchen()
+        store.saveKitchen(kitchen)
+        pass = ""
+        dishes = emptyList()
+        orders = emptyList()
+        cookStates = emptyMap()
+        kitchenGone = false
+        connected = false
         stack = listOf(Route.RolePick)
     }
 
@@ -1249,10 +1272,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         polling = true
         viewModelScope.launch {
             try {
-                val st = c.pull(code, if (synced) lastRev else 0)
+                val (status, st) = c.pullDetailed(code, if (synced) lastRev else 0)
                 if (st == null) {
+                    // 404 才算「厨房没了」；断网、超时是 0，等下一次轮询自己恢复
+                    if (status == 404) kitchenGone = true
                     connected = false
                 } else {
+                    if (kitchenGone) kitchenGone = false
                     applyState(st, notify = synced)
                     lastRev = st.rev
                     synced = true
@@ -1351,11 +1377,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val localUsable = lp != null && !lp.startsWith("http")
         val remoteUsable = rp != null && (rp.startsWith("http") || rp.startsWith("/data/"))
         return if (localUsable && !remoteUsable) remote.copy(photo = lp) else remote
-    }
-
-    private fun randomCode(): String {
-        val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-        return (1..6).map { chars[Random.nextInt(chars.length)] }.joinToString("")
     }
 
     /** 开张时先给一份像样的食材清单，厨师照着删改比从空开始快 */

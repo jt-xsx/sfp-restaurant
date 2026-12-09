@@ -117,8 +117,49 @@ fun AppRoot(vm: AppViewModel) {
 
         RejectSheet(vm)
         ReviewSheet(vm)
+        // 云端回 404：这间厨房真的没了。老实说清楚，别拿本机缓存装作没事
+        if (vm.kitchenGone) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .background(Tokens.Cream)
+                    .padding(horizontal = 32.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Box(
+                    Modifier
+                        .size(74.dp)
+                        .clip(CircleShape)
+                        .background(Tokens.SurfaceWarm),
+                    contentAlignment = Alignment.Center
+                ) { GlyphIcon(Glyph.Pot, Tokens.Tomato, size = 32.dp, stroke = 2.dp) }
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    "这间厨房不在了",
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Tokens.Ink
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "云端找不到它，可能已经被清掉了。重新开一间，或者问对方要新的口令。",
+                    fontSize = 12.5.sp,
+                    color = Tokens.InkFaint,
+                    lineHeight = 19.sp,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                )
+                Spacer(Modifier.height(22.dp))
+                PrimaryButton(
+                    text = "重新开始",
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { vm.forgetGoneKitchen() }
+                )
+            }
+        }
+
         // 厨房上了锁而本机还没记住口令：先把下面的内容整体盖住（连菜名都不给瞄），再叠口令弹层
-        if (vm.needsUnlock) {
+        if (vm.needsUnlock && !vm.kitchenGone) {
             Column(
                 Modifier
                     .fillMaxSize()

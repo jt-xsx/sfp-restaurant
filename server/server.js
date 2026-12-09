@@ -69,6 +69,16 @@ function save() {
   }, 250);
 }
 
+/** 立刻落盘：迁移/清理这类一次性操作不能等 250ms 防抖 */
+function flush() {
+  if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+  try {
+    fs.writeFileSync(DATA_FILE, JSON.stringify(db));
+  } catch (e) {
+    console.error('flush failed', e.message);
+  }
+}
+
 // ---------- 工具 ----------
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 function newCode() {
@@ -304,6 +314,32 @@ const server = http.createServer(async (req, res) => {
   // 健康检查
   if (url.pathname === '/api/health') {
     return send(res, 200, { ok: true, kitchens: Object.keys(db.kitchens).length, now: nowMs() });
+  }
+
+  // POST /api/admin/purge-legacy —— 迁移期一次性：清掉「口令即房间」之前建的厨房
+  // 只删没有 pass.key 的老房，新架构建的厨房一律不动（误调也伤不到现在的数据）。
+  if (url.pathname === '/api/admin/purge-legacy' && req.method === 'POST') {
+    const body = await readBody(req);
+    if (body.confirm !== 'PURGE-LEGACY') {
+      return send(res, 400, { ok: false, error: 'confirm_required', message: '要清空旧数据请传 confirm=PURGE-LEGACY' });
+    }
+    const doomed = Array.isArray(body.codes)
+      // 指定了码就只动这几间（清理自己建的测试房用）
+      ? body.codes.map((c) => String(c || '').toUpperCase()).filter((c) => db.kitchens[c])
+      : Object.keys(db.kitchens).filter((code) => {
+        const k = db.kitchens[code];
+        return k && !(k.pass && k.pass.key);
+      });
+    for (const code of doomed) {
+      delete db.kitchens[code];
+      // 配图和归档也跟着走，别只删记录留着文件占地方
+      try { fs.rmSync(path.join(PHOTO_DIR, code), { recursive: true, force: true }); } catch (e) {}
+      try { fs.rmSync(path.join(CHAT_ARCHIVE_DIR, code + '.jsonl'), { force: true }); } catch (e) {}
+    }
+    flush();
+    return send(res, 200, {
+      ok: true, removed: doomed.length, remained: Object.keys(db.kitchens).length, codes: doomed
+    });
   }
 
   // 落地页
