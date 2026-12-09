@@ -842,6 +842,15 @@ const server = http.createServer(async (req, res) => {
       bump(k, 'kitchen_changed');
       return send(res, 200, { ok: true, rev: k.rev });
     }
+
+    // POST /api/kitchen/:code/purge  —— 房主自己关掉这间厨房（要口令指纹，和其他写接口同一道门）
+    // 之前没有任何「删房」入口，厨房只增不减；这也让测试房能自己收干净。
+    if (parts[3] === 'purge' && parts.length === 4 && req.method === 'POST') {
+      delete db.kitchens[code];
+      try { fs.rmSync(path.join(CHAT_ARCHIVE_DIR, code + '.jsonl'), { force: true }); } catch (e) {}
+      flush();
+      return send(res, 200, { ok: true, code, remained: Object.keys(db.kitchens).length });
+    }
   }
 
   send(res, 404, { ok: false, error: 'not_found' });
