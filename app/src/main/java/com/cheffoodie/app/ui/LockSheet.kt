@@ -19,8 +19,7 @@ import androidx.compose.ui.unit.sp
 import com.cheffoodie.app.AppViewModel
 
 /**
- * 进厨房的口令闸门。厨房码只是房间号，公开也没关系；
- * 口令才是钥匙，进不来就看不到菜单和聊天。
+ * 进厨房的口令闸门。口令本身就是门牌，输对了才看得见菜单和聊天。
  */
 @Composable
 fun UnlockSheet(vm: AppViewModel) {
@@ -33,10 +32,10 @@ fun UnlockSheet(vm: AppViewModel) {
     BottomPanel(onDismiss = { vm.abandonLockedKitchen() }) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp)) {
             Spacer(Modifier.height(10.dp))
-            Text("这间厨房上了锁", style = MaterialTheme.typography.headlineSmall, color = Tokens.Ink)
+            Text("输一句口令", style = MaterialTheme.typography.headlineSmall, color = Tokens.Ink)
             Spacer(Modifier.height(6.dp))
             Text(
-                "厨房 ${vm.kitchen.code} 需要口令才能进。问一下对方那句话怎么说的。",
+                "这间厨房认的是那句口令。问一下对方怎么说的，一字不差地输进来。",
                 style = MaterialTheme.typography.bodySmall,
                 color = Tokens.InkFaint
             )

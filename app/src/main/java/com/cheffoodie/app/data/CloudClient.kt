@@ -44,12 +44,26 @@ class CloudClient(server: String) {
         return sb.toString()
     }
 
-    private suspend fun call(
+    /** 口令相关的返回：成功时带房间码，失败时带服务端给的提示 */
+    data class PassResult(
+        val ok: Boolean,
+        val code: String = "",
+        val chefName: String = "",
+        val hasPass: Boolean = false,
+        val error: String = ""
+    )
+
+    /**
+     * 请求并把状态码一起带回来。
+     * call() 只看成败，但「口令被占用」「找不到厨房」这些得让用户看见，
+     * 所以另留一条路把 body 和 code 都读出来。
+     */
+    private suspend fun callDetailed(
         path: String,
-        method: String = "GET",
-        body: JSONObject? = null,
+        method: String,
+        body: JSONObject?,
         query: Map<String, String> = emptyMap()
-    ): JSONObject? = withContext(Dispatchers.IO) {
+    ): Pair<Int, JSONObject?> = withContext(Dispatchers.IO) {
         var conn: HttpURLConnection? = null
         try {
             conn = (URL(url(path, query)).openConnection() as HttpURLConnection).apply {
@@ -70,32 +84,70 @@ class CloudClient(server: String) {
             val text = stream?.let {
                 BufferedReader(InputStreamReader(it, Charsets.UTF_8)).readText()
             } ?: ""
-            if (code in 200..299) JSONObject(text) else null
+            val json = runCatching { JSONObject(text) }.getOrNull()
+            code to json
         } catch (e: Exception) {
-            null
+            0 to null
         } finally {
             conn?.disconnect()
         }
     }
 
-    suspend fun createKitchen(chefName: String, code: String, pass: String = ""): String? {
-        val body = JSONObject().put("chefName", chefName).put("code", code)
-        if (pass.isNotBlank()) body.put("pass", pass)
-        val res = call("/api/kitchen", "POST", body) ?: return null
-        return if (res.optBoolean("ok")) res.optString("code").ifBlank { code } else null
+    private suspend fun call(
+        path: String,
+        method: String = "GET",
+        body: JSONObject? = null,
+        query: Map<String, String> = emptyMap()
+    ): JSONObject? {
+        val (code, json) = callDetailed(path, method, body, query)
+        return if (code in 200..299) json else null
     }
 
-    /** 进门校验口令。口令只放请求体，绝不拼进 URL（避免进访问日志） */
-    suspend fun unlock(code: String, pass: String): Boolean =
-        call("/api/kitchen/$code/unlock", "POST", JSONObject().put("pass", pass))
-            ?.optBoolean("ok") == true
+    /** 开一间新房：口令即门牌，服务端据此建索引 */
+    suspend fun createKitchen(chefName: String, pass: String): PassResult {
+        val (code, json) = callDetailed(
+            "/api/kitchen", "POST",
+            JSONObject().put("chefName", chefName).put("pass", pass)
+        )
+        if (code !in 200..299 || json == null) {
+            return PassResult(false, error = json?.optString("message").orEmpty())
+        }
+        val k = json.optJSONObject("kitchen")
+        return PassResult(
+            ok = true,
+            code = json.optString("code"),
+            chefName = k?.optString("chefName").orEmpty(),
+            hasPass = json.optBoolean("hasPass", true)
+        )
+    }
 
-    /** 设置或修改口令；已设过时必须给 oldPass */
-    suspend fun setPass(code: String, pass: String, oldPass: String = ""): Boolean =
-        call(
+    /** 用一句口令找厨房 —— 找到就等于钥匙对了 */
+    suspend fun openByPass(pass: String): PassResult {
+        val (code, json) = callDetailed(
+            "/api/kitchen/open", "POST",
+            JSONObject().put("pass", pass)
+        )
+        if (code !in 200..299 || json == null) {
+            return PassResult(false, error = json?.optString("message").orEmpty())
+        }
+        val k = json.optJSONObject("kitchen")
+        return PassResult(
+            ok = true,
+            code = json.optString("code"),
+            chefName = k?.optString("chefName").orEmpty(),
+            hasPass = json.optBoolean("hasPass", true)
+        )
+    }
+
+    /** 设置或修改口令；已设过时必须给 oldPass。失败要能告诉用户是被占用了还是原口令不对 */
+    suspend fun setPassDetailed(code: String, pass: String, oldPass: String = ""): PassResult {
+        val (st, json) = callDetailed(
             "/api/kitchen/$code/pass", "POST",
             JSONObject().put("pass", pass).put("oldPass", oldPass)
-        )?.optBoolean("ok") == true
+        )
+        return if (st in 200..299) PassResult(true)
+        else PassResult(false, error = json?.optString("message").orEmpty())
+    }
 
     suspend fun pull(code: String, since: Long): KitchenState? {
         val res = call("/api/kitchen/$code", query = mapOf("since" to since.toString())) ?: return null

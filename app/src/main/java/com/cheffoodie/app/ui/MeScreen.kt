@@ -68,7 +68,7 @@ fun MeScreen(vm: AppViewModel) {
     // Release 发布：选本地的 public 包上传
     var repoDraft by remember { mutableStateOf(vm.githubRepo) }
     var tokenDraft by remember { mutableStateOf("") }
-    var tagDraft by remember { mutableStateOf("v1.2.0") }
+    var tagDraft by remember { mutableStateOf("v${com.cheffoodie.app.BuildConfig.VERSION_NAME}") }
     var apkUri by remember { mutableStateOf<android.net.Uri?>(null) }
     var apkName by remember { mutableStateOf("") }
     val apkPicker = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -182,28 +182,47 @@ fun MeScreen(vm: AppViewModel) {
         Spacer(Modifier.height(18.dp))
 
         if (isChef) {
+            var showPassHere by remember { mutableStateOf(false) }
             SoftCard(Modifier.fillMaxWidth(), color = Color(0xFFFFF3E7), elevation = 0.dp) {
-                Text("厨房邀请码", fontSize = 11.5.sp, color = Tokens.InkSoft)
+                Text("厨房口令", fontSize = 11.5.sp, color = Tokens.InkSoft)
                 Spacer(Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        vm.kitchen.code,
+                        if (vm.pass.isBlank()) "本机没记住"
+                        else if (showPassHere) vm.pass else "•".repeat(vm.pass.length.coerceAtMost(10)),
                         color = Tokens.TomatoDeep,
-                        fontSize = 28.sp,
+                        fontSize = if (showPassHere) 22.sp else 26.sp,
                         fontWeight = FontWeight.Bold,
-                        letterSpacing = 5.sp,
+                        letterSpacing = if (showPassHere) 0.5.sp else 4.sp,
+                        maxLines = 2,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    Box(
-                        Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color.White)
-                            .clickable { clipboard.setText(AnnotatedString(vm.kitchen.code)) }
-                            .padding(horizontal = 14.dp, vertical = 9.dp)
-                    ) { Text("复制", color = Tokens.Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+                    if (vm.pass.isNotBlank()) {
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color.White)
+                                .clickable { showPassHere = !showPassHere }
+                                .padding(horizontal = 12.dp, vertical = 9.dp)
+                        ) {
+                            Text(
+                                if (showPassHere) "藏起来" else "看一眼",
+                                color = Tokens.InkSoft, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Tokens.Tomato)
+                                .clickable { clipboard.setText(AnnotatedString(vm.pass)) }
+                                .padding(horizontal = 14.dp, vertical = 9.dp)
+                        ) { Text("复制", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+                    }
                 }
                 Spacer(Modifier.height(6.dp))
-                Text("把这 6 位发给他，他就能进你的厨房点菜。", fontSize = 11.5.sp, color = Tokens.InkFaint)
+                Text("告诉他这一句，他就能进你的厨房点菜。", fontSize = 11.5.sp, color = Tokens.InkFaint)
             }
             Spacer(Modifier.height(18.dp))
         }
@@ -263,8 +282,8 @@ fun MeScreen(vm: AppViewModel) {
         SettingRow(
             title = "厨房口令",
             sub = when {
-                vm.kitchen.hasPass -> "已设置 · 对方要输这句才能进，备份也用这句加密"
-                else -> "还没设 · 谁拿到厨房码都能进"
+                vm.kitchen.hasPass -> "就是这间房的门牌 · 对方输同一句进来，备份也用它加密"
+                else -> "还没设 · 这间房还没有门牌"
             },
             trailing = { GlyphIcon(Glyph.Chevron, Tokens.InkFaint, size = 18.dp) },
             onClick = { showPass = true }
@@ -371,7 +390,7 @@ fun MeScreen(vm: AppViewModel) {
         Spacer(Modifier.height(9.dp))
         SettingRow(
             title = "清空所有数据",
-            sub = "菜品、订单、厨房码全部删除",
+            sub = "菜品、订单、厨房记录全部删除",
             tone = Tokens.Red,
             trailing = { GlyphIcon(Glyph.Trash, Tokens.Red, size = 18.dp) },
             onClick = { confirmReset = true }
@@ -379,7 +398,7 @@ fun MeScreen(vm: AppViewModel) {
 
         Spacer(Modifier.height(24.dp))
         Text(
-            "sfp餐馆 · v1.2\n一份菜，两个人，一顿饭。",
+            "sfp餐馆 · v${com.cheffoodie.app.BuildConfig.VERSION_NAME}\n一份菜，两个人，一顿饭。",
             fontSize = 11.5.sp,
             color = Tokens.InkFaint,
             lineHeight = 18.sp,
@@ -425,7 +444,7 @@ fun MeScreen(vm: AppViewModel) {
         AlertDialog(
             onDismissRequest = { confirmReset = false },
             title = { Text("清空所有数据？", color = Tokens.Ink) },
-            text = { Text("菜品、订单和厨房码都会消失，无法恢复。", color = Tokens.InkSoft, fontSize = 14.sp) },
+            text = { Text("菜品、订单和这间厨房都会消失，无法恢复。", color = Tokens.InkSoft, fontSize = 14.sp) },
             confirmButton = {
                 TextButton(onClick = { vm.resetAll(); confirmReset = false }) {
                     Text("清空", color = Tokens.Red, fontWeight = FontWeight.SemiBold)
@@ -594,7 +613,7 @@ private fun PassSheet(vm: AppViewModel, onClose: () -> Unit) {
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                "这句话既用来进厨房，也用来加密聊天备份。中文、大小写、符号都行，最多 20 个字符。两边要用同一句。",
+                "这句话就是门牌：对方用同一句找到这间厨房，聊天备份也拿它加密。换了之后，他手机上的旧口令就进不来了，记得同步告诉他。",
                 style = MaterialTheme.typography.bodySmall,
                 color = Tokens.InkFaint,
                 lineHeight = 18.sp

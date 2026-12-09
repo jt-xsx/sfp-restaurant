@@ -21,6 +21,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,7 +65,7 @@ fun ChefHomeScreen(vm: AppViewModel) {
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        "厨房 ${vm.kitchen.code} · ${if (vm.kitchen.isOpen) "灶台热着" else "今天歇了"}",
+                        "${vm.kitchen.chefName.ifBlank { "自家" }}的厨房 · ${if (vm.kitchen.isOpen) "灶台热着" else "今天歇了"}",
                         style = MaterialTheme.typography.bodySmall,
                         color = Tokens.InkFaint
                     )
@@ -246,42 +250,67 @@ fun ChefHomeScreen(vm: AppViewModel) {
         item { Spacer(Modifier.height(18.dp)) }
 
         item {
+            // 口令就是门牌：不再有单独的邀请码，告诉他这一句就够
+            var showPass by remember { mutableStateOf(false) }
+            val p = vm.pass
             SoftCard(Modifier.fillMaxWidth(), color = Color(0xFFFFF3E7), elevation = 0.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("把这串码发给他", style = MaterialTheme.typography.bodySmall, color = Tokens.InkSoft)
-                        Spacer(Modifier.height(4.dp))
+                        Text("把这句口令告诉他", style = MaterialTheme.typography.bodySmall, color = Tokens.InkSoft)
+                        Spacer(Modifier.height(5.dp))
+                        if (p.isBlank()) {
+                            Text(
+                                "本机没记住口令",
+                                color = Tokens.InkFaint,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        } else {
+                            Text(
+                                if (showPass) p else "•".repeat(p.length.coerceAtMost(10)),
+                                color = Tokens.TomatoDeep,
+                                fontSize = if (showPass) 20.sp else 22.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = if (showPass) 0.5.sp else 4.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
                         Text(
-                            vm.kitchen.code,
-                            color = Tokens.TomatoDeep,
-                            fontSize = 26.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 5.sp
+                            "同一句话既开门，也是聊天备份的密码",
+                            fontSize = 11.sp,
+                            color = Tokens.InkFaint
                         )
-                        if (vm.kitchen.hasPass) {
-                            Spacer(Modifier.height(6.dp))
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                GlyphIcon(Glyph.Lock, Tokens.Gold, size = 12.dp, filled = true)
-                                Spacer(Modifier.width(4.dp))
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        if (p.isNotBlank()) {
+                            Box(
+                                Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color.White)
+                                    .border(1.dp, Tokens.Line, RoundedCornerShape(12.dp))
+                                    .clickable { showPass = !showPass }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                            ) {
                                 Text(
-                                    "这间厨房上了锁，口令也要一起告诉他",
-                                    fontSize = 11.sp,
-                                    color = Tokens.InkFaint
+                                    if (showPass) "藏起来" else "看一眼",
+                                    color = Tokens.InkSoft,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold
                                 )
                             }
-                        }
-                    }
-                    Box(
-                        Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color.White)
-                            .border(1.dp, Tokens.Line, RoundedCornerShape(12.dp))
-                            .clickable {
-                                clipboard.setText(AnnotatedString(vm.kitchen.code))
+                            Spacer(Modifier.height(8.dp))
+                            Box(
+                                Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Tokens.Tomato)
+                                    .clickable { clipboard.setText(AnnotatedString(p)) }
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                            ) {
+                                Text("复制", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             }
-                            .padding(horizontal = 14.dp, vertical = 10.dp)
-                    ) {
-                        Text("复制", color = Tokens.Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
             }

@@ -106,11 +106,13 @@ fun RolePickScreen(vm: AppViewModel) {
                     Text("上次的厨房", style = MaterialTheme.typography.bodyMedium, color = Tokens.InkSoft)
                     Spacer(Modifier.weight(1f))
                     Text(
-                        vm.kitchen.code,
+                        vm.kitchen.chefName.ifBlank { "继续" },
                         color = Tokens.Ink,
-                        fontSize = 15.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
-                        letterSpacing = 2.sp
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                     Spacer(Modifier.width(6.dp))
                     GlyphIcon(Glyph.Chevron, Tokens.InkFaint, size = 18.dp)
@@ -231,9 +233,11 @@ private fun RoleCardFoodie(onClick: () -> Unit) {
 fun SetupScreen(vm: AppViewModel) {
     var isChef by remember { mutableStateOf(vm.role != Role.FOODIE) }
     var name by remember { mutableStateOf(vm.nick) }
-    var code by remember { mutableStateOf("") }
     var passDraft by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val remembered = vm.kitchen
+    val hasRemembered = remembered.code.isNotBlank()
 
     Column(
         Modifier
@@ -243,14 +247,14 @@ fun SetupScreen(vm: AppViewModel) {
             .padding(horizontal = 22.dp)
     ) {
         AppTopBar(
-            title = if (isChef) "开一间厨房" else "加入厨房",
+            title = if (isChef) "厨房" else "进厨房",
             onBack = { vm.backToRolePick() }
         )
         Spacer(Modifier.height(6.dp))
 
         Text(
-            if (isChef) "起个名，挂上招牌，再把邀请码发给他。想上锁就顺手设一句口令。"
-            else "问厨神要那 6 位邀请码；厨房上了锁的话，还要一句口令。",
+            if (isChef) "一句话就是门牌。继续上次那间，或者今天重新开一间。"
+            else "问厨神要那句话，输进来就上桌。",
             style = MaterialTheme.typography.bodyMedium,
             color = Tokens.InkSoft
         )
@@ -270,7 +274,27 @@ fun SetupScreen(vm: AppViewModel) {
 
         Spacer(Modifier.height(26.dp))
 
-        FieldLabel("你的名字")
+        // 老房客：先给一张「回上次那间」的卡，别逼着重新开
+        if (hasRemembered) {
+            ContinueCard(
+                title = remembered.chefName.ifBlank { "上次的厨房" },
+                sub = if (isChef) "口令还在这台手机上，直接推门" else "上次待过的那间，直接回去"
+            ) { vm.enterRemembered() }
+            Spacer(Modifier.height(20.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                SoftDivider(Modifier.weight(1f))
+                Text(
+                    if (isChef) "或者新开一间" else "或者用另一句口令进",
+                    fontSize = 11.5.sp,
+                    color = Tokens.InkFaint,
+                    modifier = Modifier.padding(horizontal = 12.dp)
+                )
+                SoftDivider(Modifier.weight(1f))
+            }
+            Spacer(Modifier.height(20.dp))
+        }
+
+        FieldLabel(if (isChef) "招牌上写谁" else "你的名字")
         AppField(
             value = name,
             onValueChange = { name = it.take(12) },
@@ -278,60 +302,33 @@ fun SetupScreen(vm: AppViewModel) {
             modifier = Modifier.fillMaxWidth()
         )
 
-        if (isChef) {
-            Spacer(Modifier.height(20.dp))
-            Row(
-                Modifier.padding(start = 4.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("厨房口令", style = MaterialTheme.typography.labelMedium, color = Tokens.InkSoft)
-                Spacer(Modifier.width(6.dp))
-                Box(
-                    Modifier.clip(RoundedCornerShape(6.dp)).background(Tokens.SurfaceWarm)
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                ) { Text("可以不设", color = Tokens.InkFaint, fontSize = 10.sp, fontWeight = FontWeight.SemiBold) }
+        Spacer(Modifier.height(20.dp))
+        FieldLabel("厨房口令")
+        AppField(
+            value = passDraft,
+            onValueChange = {
+                if (it.codePointCount(0, it.length) <= 20) { passDraft = it; error = null }
+            },
+            placeholder = if (isChef) "想一句好记的，比如：今晚吃面" else "厨神告诉你的那句话",
+            modifier = Modifier.fillMaxWidth(),
+            trailing = {
+                if (passDraft.isNotEmpty()) {
+                    Text(
+                        "${passDraft.codePointCount(0, passDraft.length)}/20",
+                        fontSize = 11.sp,
+                        color = Tokens.InkFaint
+                    )
+                }
             }
-            AppField(
-                value = passDraft,
-                onValueChange = { if (it.codePointCount(0, it.length) <= 20) { passDraft = it; error = null } },
-                placeholder = "留空就不上锁",
-                modifier = Modifier.fillMaxWidth(),
-                trailing = {
-                    if (passDraft.isNotEmpty()) {
-                        Text(
-                            "${passDraft.codePointCount(0, passDraft.length)}/20",
-                            fontSize = 11.sp,
-                            color = Tokens.InkFaint
-                        )
-                    }
-                }
-            )
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "这句话既是进厨房的钥匙，也用来加密聊天备份。中文、大小写、符号都行，两边得用同一句。",
-                style = MaterialTheme.typography.bodySmall,
-                color = Tokens.InkFaint,
-                lineHeight = 17.sp
-            )
-        }
-
-        if (!isChef) {
-            Spacer(Modifier.height(20.dp))
-            FieldLabel("厨房邀请码")
-            AppField(
-                value = code,
-                onValueChange = { code = it.uppercase().filter { c -> c.isLetterOrDigit() }.take(6) },
-                placeholder = "6 位字母数字",
-                modifier = Modifier.fillMaxWidth(),
-                keyboard = KeyboardType.Ascii,
-                textSize = 22,
-                trailing = {
-                    if (code.length == 6) GlyphIcon(Glyph.Check, Tokens.Green, size = 20.dp)
-                }
-            )
-            Spacer(Modifier.height(8.dp))
-            Text("邀请码由厨神在他的「我的」页面里查看。厨房上锁的话，进去时还会问你要口令。", style = MaterialTheme.typography.bodySmall, color = Tokens.InkFaint)
-        }
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            if (isChef) "这句话就是门牌：两个人用同一句进同一间厨房，也拿它加密聊天备份。中文、大小写、符号都行，最多 20 个字符。"
+            else "和厨神用的是同一句。区分大小写，符号也要一模一样。",
+            style = MaterialTheme.typography.bodySmall,
+            color = Tokens.InkFaint,
+            lineHeight = 17.sp
+        )
 
         if (error != null) {
             Spacer(Modifier.height(12.dp))
@@ -342,17 +339,24 @@ fun SetupScreen(vm: AppViewModel) {
             }
         }
 
-        Spacer(Modifier.height(30.dp))
+        Spacer(Modifier.height(28.dp))
         PrimaryButton(
-            text = if (isChef) "挂招牌，开张" else "进厨房看看",
+            text = when {
+                busy -> "正在推门…"
+                isChef -> "挂招牌，开张"
+                else -> "推门进去"
+            },
             modifier = Modifier.fillMaxWidth(),
-            enabled = if (isChef) true else code.length == 6,
+            enabled = !busy && passDraft.isNotBlank(),
             onClick = {
-                if (isChef) {
-                    vm.createKitchen(name, passDraft)
-                } else {
-                    if (!vm.joinKitchen(code, name)) error = "邀请码要是 6 位哦"
+                error = null
+                busy = true
+                val done: (Boolean, String) -> Unit = { ok, msg ->
+                    busy = false
+                    if (!ok) error = msg
                 }
+                if (isChef) vm.createKitchen(name, passDraft, done)
+                else vm.joinKitchen(passDraft, name, done)
             }
         )
 
@@ -365,13 +369,7 @@ fun SetupScreen(vm: AppViewModel) {
             Text("开张后你会拿到", style = MaterialTheme.typography.labelMedium, color = Tokens.InkFaint)
             Spacer(Modifier.height(10.dp))
             PerkRow(Glyph.List, "一张自己的菜单", "写菜名、标价、配图，随时上下架")
-            PerkRow(Glyph.Share, "一个 6 位邀请码", "发给他，他就能进你的厨房")
-            PerkRow(
-                Glyph.Lock,
-                "一句厨房口令",
-                if (passDraft.isBlank()) "这次没设，之后可以在「我的」里补上"
-                else "已经设好了，邀请码和这句话要一起告诉他"
-            )
+            PerkRow(Glyph.Lock, "一句门牌口令", "告诉他同一句，推门就进")
             PerkRow(Glyph.Bell, "一个会响的订单台", "有人下单，手机立刻提醒")
         } else {
             TipCard("进去以后菜单是实时同步的，厨神改价你这边立刻能看到。")
@@ -383,6 +381,34 @@ fun SetupScreen(vm: AppViewModel) {
             PerkRow(Glyph.Check, "盯住订单状态", "接单、拒绝，都会告诉你")
         }
         Spacer(Modifier.height(30.dp))
+    }
+}
+
+/** 老房客回上次那间：比让人重填一遍口令友好得多 */
+@Composable
+private fun ContinueCard(title: String, sub: String, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .shadow(10.dp, RoundedCornerShape(Tokens.RCard), ambientColor = Tokens.Shadow, spotColor = Tokens.Shadow)
+            .clip(RoundedCornerShape(Tokens.RCard))
+            .background(Color.White)
+            .border(1.dp, Tokens.Line, RoundedCornerShape(Tokens.RCard))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 18.dp, vertical = 16.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            Modifier.size(44.dp).clip(CircleShape).background(Tokens.SurfaceWarm),
+            contentAlignment = Alignment.Center
+        ) { GlyphIcon(Glyph.Pot, Tokens.Tomato, size = 22.dp) }
+        Spacer(Modifier.width(13.dp))
+        Column(Modifier.weight(1f)) {
+            Text("回到「$title」", fontSize = 15.5.sp, color = Tokens.Ink, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(2.dp))
+            Text(sub, fontSize = 11.5.sp, color = Tokens.InkFaint)
+        }
+        GlyphIcon(Glyph.Chevron, Tokens.Tomato, size = 18.dp, stroke = 2.2.dp)
     }
 }
 

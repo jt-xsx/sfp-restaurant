@@ -279,13 +279,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun pickRole(r: Role) {
         role = r
         store.role = r
-        if (kitchen.code.isNotBlank()) {
-            root(if (r == Role.CHEF) Route.ChefHome else Route.Menu)
-            seedPantryIfEmpty()
-            replayRecentFor(r)
-        } else {
-            root(Route.Setup)
-        }
+        // 一律先到「厨房」页：本机有记录就先给一张「回到上次那间」的卡，
+        // 想重新开一间也在同一页，不用先清数据。
+        root(Route.Setup)
     }
 
     /** 切到某个角色时，把刚发生的事补一句提示（同机演示时的"对方反应"） */
@@ -331,74 +327,93 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // —— 厨房 ——
-    fun createKitchen(name: String, pass: String = "") {
-        val code = randomCode()
-        val p = pass.trim()
-        kitchen = Kitchen(
-            code = code, chefName = name.ifBlank { "厨神" }, isOpen = true, hasPass = p.isNotEmpty()
-        )
-        nick = name.ifBlank { "厨神" }
-        store.nickName = nick
-        store.lastCode = code
-        store.saveKitchen(kitchen)
-        // 口令自己这一份也留住：备份加密要用它，两台手机得是同一句
-        this.pass = p
-        store.savePass(code, p)
-        role = Role.CHEF
-        store.role = role
-        val seed = seedDishes()
-        dishes = seed
-        store.saveDishes(seed)
-        pantry = Pantry(items = seedPantry(), updatedAt = System.currentTimeMillis(), updatedBy = nick)
-        store.savePantry(pantry)
-        root(Route.ChefHome)
-
+    /**
+     * 开一间新房。
+     * 口令现在就是门牌 —— 云端必须先登记成功，否则本机这间房谁也进不来，
+     * 所以这一步不允许离线乐观创建。
+     */
+    fun createKitchen(name: String, passInput: String, onDone: (Boolean, String) -> Unit) {
+        val p = normPass(passInput)
+        if (p.isEmpty()) { onDone(false, "先想一句话当口令"); return }
+        if (p.codePointCount(0, p.length) > 20) { onDone(false, "口令最多 20 个字符"); return }
         val c = cloud
-        if (c != null) {
-            viewModelScope.launch {
-                val created = c.createKitchen(kitchen.chefName, code, p)
-                if (created != null) {
-                    lastRev = 0; synced = false
-                    seed.forEach { c.pushDish(code, it) }
-                    c.pushPantry(code, pantry)
-                    connected = true
-                } else {
-                    connected = false
-                }
+        if (c == null) { onDone(false, "开张要先联网，检查一下云端地址"); return }
+
+        val chef = name.ifBlank { "厨神" }
+        viewModelScope.launch {
+            val r = c.createKitchen(chef, p)
+            if (!r.ok) {
+                onDone(false, r.error.ifBlank { "开张没成功，检查网络后再试" })
+                return@launch
             }
+            kitchen = Kitchen(code = r.code, chefName = chef, isOpen = true, hasPass = true)
+            nick = chef
+            store.nickName = nick
+            store.lastCode = r.code
+            store.saveKitchen(kitchen)
+            // 口令自己这一份也留住：备份加密要用它，两台手机得是同一句
+            pass = p
+            store.savePass(r.code, p)
+            role = Role.CHEF
+            store.role = role
+            val seed = seedDishes()
+            dishes = seed
+            store.saveDishes(seed)
+            pantry = Pantry(items = seedPantry(), updatedAt = System.currentTimeMillis(), updatedBy = nick)
+            store.savePantry(pantry)
+            connected = true
+            lastRev = 0; synced = false
+            root(Route.ChefHome)
+            onDone(true, "")
+
+            seed.forEach { c.pushDish(r.code, it) }
+            c.pushPantry(r.code, pantry)
         }
     }
 
-    fun joinKitchen(code: String, name: String): Boolean {
-        val c = code.trim().uppercase()
-        if (c.length != 6) return false
-        kitchen = Kitchen(code = c, chefName = kitchen.chefName.ifBlank { "厨神" }, isOpen = true)
-        nick = name.ifBlank { "吃货" }
-        store.nickName = nick
-        store.lastCode = c
-        store.saveKitchen(kitchen)
-        role = Role.FOODIE
-        store.role = role
-        root(Route.Menu)
+    /**
+     * 吃货进门：只输一句口令。
+     * 口令能定位到房间，就等于钥匙已经验过了，不必再单独解锁一次。
+     */
+    fun joinKitchen(passInput: String, name: String, onDone: (Boolean, String) -> Unit) {
+        val p = normPass(passInput)
+        if (p.isEmpty()) { onDone(false, "口令不能为空"); return }
+        val c = cloud
+        if (c == null) { onDone(false, "进厨房要先联网"); return }
 
-        val client = cloud
-        if (client != null) {
-            viewModelScope.launch {
-                val st = client.pull(c, 0)
-                if (st == null) {
-                    connected = false
-                    showBanner(
-                        Banner(++bannerSeq, "没找到这间厨房", "核对一下邀请码，或让厨神重新发一遍", Tokens.Red, Glyph.Close)
-                    )
-                } else {
-                    applyState(st, notify = false)
-                    lastRev = st.rev; synced = true; connected = true
-                    loadLocalChat()
-                    loadStoredPass()
-                }
+        val who = name.ifBlank { "吃货" }
+        viewModelScope.launch {
+            val r = c.openByPass(p)
+            if (!r.ok) {
+                onDone(false, r.error.ifBlank { "没找到这间厨房" })
+                return@launch
+            }
+            kitchen = Kitchen(
+                code = r.code,
+                chefName = r.chefName.ifBlank { "厨神" },
+                isOpen = true,
+                hasPass = true
+            )
+            nick = who
+            store.nickName = nick
+            store.lastCode = r.code
+            store.saveKitchen(kitchen)
+            pass = p
+            store.savePass(r.code, p)
+            role = Role.FOODIE
+            store.role = role
+            root(Route.Menu)
+            onDone(true, "")
+
+            val st = c.pull(r.code, 0)
+            if (st == null) {
+                connected = false
+            } else {
+                applyState(st, notify = false)
+                lastRev = st.rev; synced = true; connected = true
+                loadLocalChat()
             }
         }
-        return true
     }
 
     /** 从已有房间进入（记住的厨房） */
@@ -1035,18 +1050,30 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // —— 口令 ——
 
+    /**
+     * 口令的统一口径：先去掉首尾空白，再做 NFKC。
+     * 必须和服务端 hashPass() 完全一致 —— 之前「建的时候 trim 了、验的时候没 trim」，
+     * 末尾多一个空格就永远提示口令不对，人卡在闸门里进不来。
+     */
+    private fun normPass(s: String): String =
+        java.text.Normalizer.normalize(s.trim(), java.text.Normalizer.Form.NFKC)
+
     fun unlockKitchen(input: String, onResult: (Boolean, String) -> Unit) {
         val c = cloud
         val code = kitchen.code
         if (c == null || code.isBlank()) { onResult(false, "还没连上云端"); return }
+        val p = normPass(input)
+        if (p.isEmpty()) { onResult(false, "口令不能为空"); return }
         viewModelScope.launch {
-            val ok = c.unlock(code, input)
-            if (ok) {
-                pass = input
-                store.savePass(code, input)
-                onResult(true, "")
-            } else {
-                onResult(false, "口令不对")
+            val r = c.openByPass(p)
+            when {
+                r.ok && r.code == code -> {
+                    pass = p
+                    store.savePass(code, p)
+                    onResult(true, "")
+                }
+                r.ok -> onResult(false, "这句话对应的是另一间厨房")
+                else -> onResult(false, r.error.ifBlank { "口令不对" })
             }
         }
     }
@@ -1055,18 +1082,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val c = cloud
         val code = kitchen.code
         if (c == null || code.isBlank()) { onResult(false, "还没连上云端"); return }
-        if (newPass.trim().isEmpty()) { onResult(false, "口令不能为空"); return }
-        if (newPass.codePointCount(0, newPass.length) > 20) { onResult(false, "口令最多 20 个字符"); return }
+        val np = normPass(newPass)
+        val op = normPass(oldPass)
+        if (np.isEmpty()) { onResult(false, "口令不能为空"); return }
+        if (np.codePointCount(0, np.length) > 20) { onResult(false, "口令最多 20 个字符"); return }
         viewModelScope.launch {
-            val ok = c.setPass(code, newPass, oldPass)
-            if (ok) {
-                pass = newPass
-                store.savePass(code, newPass)
+            val res = c.setPassDetailed(code, np, op)
+            if (res.ok) {
+                pass = np
+                store.savePass(code, np)
                 kitchen = kitchen.copy(hasPass = true)
                 store.saveKitchen(kitchen)
                 onResult(true, "")
             } else {
-                onResult(false, if (oldPass.isBlank()) "设置失败，检查网络" else "原口令不对")
+                onResult(false, res.error.ifBlank {
+                    if (op.isBlank()) "设置失败，检查网络" else "原口令不对"
+                })
             }
         }
     }

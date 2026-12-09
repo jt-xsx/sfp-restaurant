@@ -135,6 +135,46 @@ function validPassShape(pass) {
   return null;
 }
 
+/**
+ * 口令即房间号。
+ * 把归一化后的口令哈希成索引键：谁记得那句话，谁就找得到这间厨房。
+ * 房间内部仍用 6 位 code 当存储键，但它不再需要用户看见。
+ */
+function passKey(pass) {
+  const p = normalizePass(pass);
+  if (!p) return '';
+  return crypto.createHash('sha256').update(p, 'utf8').digest('hex').slice(0, 32);
+}
+
+/** 按口令索引键反查厨房。家庭级用量，几十间房遍历一遍比维护两张表更不容易出错 */
+function findKitchenByPassKey(key) {
+  if (!key) return null;
+  for (const code of Object.keys(db.kitchens)) {
+    const k = db.kitchens[code];
+    if (k && k.pass && k.pass.key === key) return k;
+  }
+  return null;
+}
+
+/** 输入像不像老的 6 位邀请码 —— 只为兜住「口令即房间」之前建的厨房 */
+function looksLikeLegacyCode(s) {
+  return /^[A-Za-z0-9]{6}$/.test(String(s || '').trim());
+}
+
+/** 简易限流：同一 IP 60 秒内最多 30 次失败，防止拿常见口令暴力试房 */
+const openFails = new Map();
+function tooManyFails(ip) {
+  const rec = openFails.get(ip);
+  if (!rec) return false;
+  if (Date.now() - rec.at > 60_000) { openFails.delete(ip); return false; }
+  return rec.n >= 30;
+}
+function noteFail(ip) {
+  const rec = openFails.get(ip);
+  if (!rec || Date.now() - rec.at > 60_000) openFails.set(ip, { n: 1, at: Date.now() });
+  else { rec.n += 1; rec.at = Date.now(); }
+}
+
 // ---------- 聊天 ----------
 function emptyChat() {
   return { seq: 0, items: [] };
@@ -284,9 +324,20 @@ const server = http.createServer(async (req, res) => {
     return fs.createReadStream(file).pipe(res);
   }
 
-  // POST /api/kitchen —— 开一间厨房
+  // POST /api/kitchen —— 开一间厨房。口令是必填的：现在口令就是这间房的号
   if (url.pathname === '/api/kitchen' && req.method === 'POST') {
     const body = await readBody(req);
+    const shapeErr = validPassShape(body.pass);
+    if (shapeErr) return send(res, 400, { ok: false, error: 'bad_pass', message: shapeErr });
+
+    const key = passKey(body.pass);
+    const taken = findKitchenByPassKey(key);
+    if (taken) {
+      return send(res, 409, {
+        ok: false, error: 'pass_taken', message: '这句话已经有人用了，换一句更好记的'
+      });
+    }
+
     let code = (body.code || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
     if (code.length !== 6) {
       let tries = 0;
@@ -294,15 +345,41 @@ const server = http.createServer(async (req, res) => {
     }
     if (db.kitchens[code]) return send(res, 409, { ok: false, error: 'code_taken' });
     const kk = emptyKitchen(code, body.chefName);
-    // 开房时如果带了口令，一并存哈希；不传就是「没上锁的厨房」
-    if (typeof body.pass === 'string' && body.pass) {
-      const err = validPassShape(body.pass);
-      if (err) return send(res, 400, { ok: false, error: 'bad_pass', message: err });
-      kk.pass = hashPass(body.pass);
-    }
+    kk.pass = { ...hashPass(body.pass), key };
     db.kitchens[code] = kk;
     save();
-    return send(res, 200, { ok: true, code, kitchen: publicKitchen(kk), hasPass: !!kk.pass });
+    return send(res, 200, { ok: true, code, kitchen: publicKitchen(kk), hasPass: true });
+  }
+
+  // POST /api/kitchen/open —— 用一句口令找厨房，找到就等于验过钥匙了
+  if (url.pathname === '/api/kitchen/open' && req.method === 'POST') {
+    const body = await readBody(req);
+    const ip = (req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+    if (tooManyFails(ip)) {
+      return send(res, 429, { ok: false, error: 'too_many', message: '试太多次了，等一分钟再来' });
+    }
+
+    const raw = String(body.pass || '').trim();
+    if (!raw) return send(res, 400, { ok: false, error: 'empty_pass', message: '口令不能为空' });
+
+    let k = findKitchenByPassKey(passKey(raw));
+
+    // 兜底：口令即房间之前建的厨房，用户手里只有 6 位码
+    if (!k && looksLikeLegacyCode(raw)) {
+      const legacy = db.kitchens[raw.toUpperCase()];
+      if (legacy && !(legacy.pass && legacy.pass.hash)) k = legacy;
+    }
+
+    if (!k) {
+      noteFail(ip);
+      return send(res, 404, { ok: false, error: 'kitchen_not_found', message: '没找到用这句口令的厨房' });
+    }
+    return send(res, 200, {
+      ok: true,
+      code: k.code,
+      kitchen: publicKitchen(k),
+      hasPass: !!(k.pass && k.pass.hash)
+    });
   }
 
   // /api/kitchen/:code/...
@@ -347,7 +424,15 @@ const server = http.createServer(async (req, res) => {
       }
       const err = validPassShape(body.pass);
       if (err) return send(res, 400, { ok: false, error: 'bad_pass', message: err });
-      k.pass = hashPass(body.pass);
+      // 改口令 = 换门牌号，得确认新号没被别人占
+      const newKey = passKey(body.pass);
+      const taken = findKitchenByPassKey(newKey);
+      if (taken && taken.code !== k.code) {
+        return send(res, 409, {
+          ok: false, error: 'pass_taken', message: '这句话已经有人用了，换一句'
+        });
+      }
+      k.pass = { ...hashPass(body.pass), key: newKey };
       bump(k, 'pass_changed');
       return send(res, 200, { ok: true, rev: k.rev });
     }
