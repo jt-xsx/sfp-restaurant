@@ -179,6 +179,43 @@ fun MeScreen(vm: AppViewModel) {
             }
         }
 
+        Spacer(Modifier.height(14.dp))
+        SoftCard(Modifier.fillMaxWidth(), padding = 0.dp, onClick = { vm.push(Route.Arcade) }) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    ARCADE_GAMES.forEach { g ->
+                        Box(
+                            Modifier
+                                .size(27.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(g.accent.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(g.mark, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = g.accent)
+                        }
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "灶台边的消遣",
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Tokens.Ink
+                    )
+                    Text(
+                        "四款小游戏 · 不用网络 · 成绩记在本机",
+                        fontSize = 11.sp,
+                        color = Tokens.InkFaint
+                    )
+                }
+                GlyphIcon(Glyph.Chevron, Tokens.InkFaint, size = 18.dp)
+            }
+        }
+
         Spacer(Modifier.height(18.dp))
 
         if (isChef) {

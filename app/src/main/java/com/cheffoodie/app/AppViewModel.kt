@@ -47,6 +47,10 @@ sealed interface Route {
     data object Pantry : Route
     data object Chat : Route
     data class CookGame(val orderId: String) : Route
+    /** 小游戏大厅 */
+    data object Arcade : Route
+    /** 某一款小游戏，id 见 ArcadeGames */
+    data class Game(val id: String) : Route
     data object Me : Route
 }
 
@@ -154,6 +158,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun toggleCookGame(on: Boolean) {
         cookGame = on
         store.cookGame = on
+    }
+
+    // —— 灶台小游戏：只在本机玩，成绩也只存本机 ——
+    var arcadeBest by mutableStateOf(store.loadArcade())
+        private set
+
+    fun bestOf(gameId: String): Int = arcadeBest[gameId] ?: 0
+
+    /** 交一局成绩；返回是否刷新了自己的纪录 */
+    fun submitArcade(gameId: String, score: Int): Boolean {
+        if (score <= (arcadeBest[gameId] ?: 0)) return false
+        arcadeBest = arcadeBest + (gameId to score)
+        store.saveArcade(arcadeBest)
+        return true
     }
 
     /** 推一步做菜进度，观看端靠它画动画 */

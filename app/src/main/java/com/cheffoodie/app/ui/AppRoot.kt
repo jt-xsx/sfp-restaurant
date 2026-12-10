@@ -76,7 +76,8 @@ fun AppRoot(vm: AppViewModel) {
     val density = androidx.compose.ui.platform.LocalDensity.current
     val imeBottom = androidx.compose.foundation.layout.WindowInsets.ime.getBottom(density)
     val hidden = setOf(Route.RolePick, Route.Setup, Route.Cart, Route.Pantry, Route.Chat) as Set<Route>
-    val isDetail = cur is Route.DishEdit || cur is Route.DishDetail || cur is Route.CookGame
+    val isDetail = cur is Route.DishEdit || cur is Route.DishDetail || cur is Route.CookGame ||
+        cur == Route.Arcade || cur is Route.Game
     val showTabs = !hidden.contains(cur) && !isDetail && imeBottom == 0
 
     val badge = if (isChef) vm.orders.count { it.status == OrderStatus.PENDING }
@@ -97,6 +98,8 @@ fun AppRoot(vm: AppViewModel) {
                         Route.Menu -> MenuScreen(vm)
                         is Route.DishDetail -> DishDetailScreen(vm, r.dishId)
                         is Route.CookGame -> CookGameScreen(vm, r.orderId)
+                        Route.Arcade -> ArcadeHubScreen(vm)
+                        is Route.Game -> ArcadeGameScreen(vm, r.id)
                         Route.Cart -> CartScreen(vm)
                         Route.Track -> TrackScreen(vm)
                         Route.Pantry -> PantryScreen(vm)
