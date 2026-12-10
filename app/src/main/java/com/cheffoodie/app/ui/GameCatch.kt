@@ -57,12 +57,13 @@ fun CatchOrderScreen(game: ArcadeGame, best: Int, onScore: (Int) -> Boolean, onB
     var caught by remember { mutableIntStateOf(0) }
     var missed by remember { mutableIntStateOf(0) }
     var combo by remember { mutableIntStateOf(0) }
+    var maxCombo by remember { mutableIntStateOf(0) }
     var items by remember { mutableStateOf(listOf<Drop>()) }
     var basketX by remember { mutableFloatStateOf(0.5f) }
     var round by remember { mutableIntStateOf(0) }
 
     fun reset() {
-        caught = 0; missed = 0; combo = 0; items = emptyList(); basketX = 0.5f
+        caught = 0; missed = 0; combo = 0; maxCombo = 0; items = emptyList(); basketX = 0.5f
         over = false; isNew = false; running = true
         round += 1
     }
@@ -113,6 +114,7 @@ fun CatchOrderScreen(game: ArcadeGame, best: Int, onScore: (Int) -> Boolean, onB
                 if (hit > 0) {
                     caught += hit
                     combo += hit
+                    if (combo > maxCombo) maxCombo = combo
                 }
                 if (leak > 0) {
                     missed += leak
@@ -153,7 +155,7 @@ fun CatchOrderScreen(game: ArcadeGame, best: Int, onScore: (Int) -> Boolean, onB
                     score = caught,
                     best = best,
                     isNew = isNew,
-                    note = "漏掉三单就收摊。锅里接住 $caught 单，最长连击 $combo。",
+                    note = "漏掉三单就收摊。锅里接住 $caught 单，最长连击 $maxCombo。",
                     onRetry = { reset() },
                     onExit = onBack
                 )
