@@ -40,6 +40,13 @@ const PHOTO_MAX_BYTES = 1_200_000;
 // 聊天归档：主文件只保留最近 CHAT_KEEP 条，溢出的追加到这目录，避免主 JSON 无限膨胀
 const CHAT_ARCHIVE_DIR = path.join(DATA_DIR, 'chat-archive');
 try { fs.mkdirSync(CHAT_ARCHIVE_DIR, { recursive: true }); } catch (e) { console.error('archivedir', e.message); }
+
+// 数据快照：每次启动先给上一版 kitchens.json 拍一张，保留最近 BACKUP_KEEP 份。
+// 平台重发布会保留沙箱目录，但新代码仍可能把老数据读错/写坏 —— 有一份快照才能退回去。
+const BACKUP_DIR = path.join(DATA_DIR, 'backups');
+try { fs.mkdirSync(BACKUP_DIR, { recursive: true }); } catch (e) { console.error('backupdir', e.message); }
+const BACKUP_KEEP = 10;
+const BACKUP_NAME_RE = /^kitchens-\d{8}-\d{6,9}\.json$/;
 const CHAT_KEEP = 400;
 const CHAT_TEXT_MAX = 600;          // 单条消息字数上限
 const CHAT_ENC_MAX = 4000;          // 密文长度上限（600 字中文加密后约 2.4KB，留足余量）
@@ -53,13 +60,20 @@ const ADMIN_TOKEN = String(process.env.ADMIN_TOKEN || '');
 
 
 let db = { kitchens: {} };
-try {
-  if (fs.existsSync(DATA_FILE)) {
-    db = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
-    if (!db.kitchens) db.kitchens = {};
+let dataState = 'missing';   // ok | missing | bad
+let restoredFrom = null;     // 从哪份快照救回来的
+
+// 先备份上一版，再读 —— 顺序反了就等于拿坏文件覆盖了好快照
+snapshot('boot');
+dataState = loadDb();
+if (dataState === 'bad') {
+  // 文件在、但读不出来（写一半断电、字段被写坏）：绝不能开个空库接着写
+  const hit = restoreFromBackup();
+  if (hit) {
+    restoredFrom = hit.name;
+    dataState = 'restored';
+    console.error('data restored from backup', hit.name, 'kitchens=' + hit.kitchens);
   }
-} catch (e) {
-  console.error('load data failed', e.message);
 }
 
 let saveTimer = null;
@@ -68,6 +82,7 @@ function save() {
   saveTimer = setTimeout(() => {
     saveTimer = null;
     try {
+      checkDrop();
       fs.writeFileSync(DATA_FILE, JSON.stringify(db));
     } catch (e) {
       console.error('save failed', e.message);
@@ -83,6 +98,127 @@ function flush() {
   } catch (e) {
     console.error('flush failed', e.message);
   }
+}
+
+// ---------- 备份 / 恢复 ----------
+function stampOf(d) {
+  const p2 = (n) => String(n).padStart(2, '0');
+  // 秒级就够读，但「恢复前快照」常和上一步同一秒，加毫秒免得撞名被跳过
+  const p3 = (n) => String(n).padStart(3, '0');
+  return `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-` +
+    `${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}${p3(d.getMilliseconds())}`;
+}
+
+/** 把当前 DATA_FILE 原样复制一份到 backups/。返回值用于核对，失败返回 null（不影响服务） */
+function snapshot(reason) {
+  try {
+    if (!fs.existsSync(DATA_FILE)) return null;
+    const raw = fs.readFileSync(DATA_FILE);
+    if (!raw.length) return null;
+    const name = `kitchens-${stampOf(new Date())}.json`;
+    const file = path.join(BACKUP_DIR, name);
+    if (fs.existsSync(file)) return name;          // 同一秒重复触发，别覆盖已有快照
+    fs.writeFileSync(file, raw);
+    pruneBackups();
+    console.log('snapshot', name, reason || '');
+    return name;
+  } catch (e) {
+    console.error('snapshot failed', e.message);
+    return null;
+  }
+}
+
+/** 备份清单（新到旧），顺带标出哪份还能解析 —— 坏快照不能让恢复流程踩进去 */
+function listBackups() {
+  try {
+    return fs.readdirSync(BACKUP_DIR)
+      .filter((f) => BACKUP_NAME_RE.test(f))
+      .sort()
+      .reverse()
+      .map((name) => {
+        let ok = false, kitchens = 0, bytes = 0, content = 0;
+        try {
+          const file = path.join(BACKUP_DIR, name);
+          bytes = fs.statSync(file).size;
+          const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+          ok = !!(j && typeof j === 'object' && j.kitchens);
+          if (ok) {
+            const rooms = Object.values(j.kitchens);
+            kitchens = rooms.length;
+            // 数据体量：同样是 3 间厨房，一份可能满聊天记录，另一份是刚建的空房
+            content = rooms.reduce((s, k) => s +
+              (Array.isArray(k.dishes) ? k.dishes.length : 0) +
+              (Array.isArray(k.orders) ? k.orders.length : 0) +
+              (k.chat && Array.isArray(k.chat.items) ? k.chat.items.length : 0), 0);
+          }
+        } catch (e) { /* ok 保持 false */ }
+        return { name, ok, kitchens, bytes, content };
+      });
+  } catch (e) {
+    return [];
+  }
+}
+
+function pruneBackups() {
+  try {
+    const all = fs.readdirSync(BACKUP_DIR).filter((f) => BACKUP_NAME_RE.test(f)).sort();
+    while (all.length > BACKUP_KEEP) {
+      fs.rmSync(path.join(BACKUP_DIR, all.shift()), { force: true });
+    }
+  } catch (e) { /* 清理失败不影响主流程 */ }
+}
+
+function loadDb() {
+  try {
+    if (!fs.existsSync(DATA_FILE)) return 'missing';
+    const raw = fs.readFileSync(DATA_FILE, 'utf8');
+    if (!raw.trim()) return 'bad';
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || !parsed.kitchens || typeof parsed.kitchens !== 'object') {
+      return 'bad';
+    }
+    db = parsed;
+    return 'ok';
+  } catch (e) {
+    console.error('load data failed', e.message);
+    return 'bad';
+  }
+}
+
+/** 从快照恢复全量数据并立刻写回主文件。preferName 给了就只试那一份 */
+function restoreFromBackup(preferName) {
+  let cands;
+  if (preferName) {
+    cands = BACKUP_NAME_RE.test(String(preferName)) ? [String(preferName)] : [];
+  } else {
+    // 不能只取「最近一份」：恢复前的快照常常记录的是残缺状态（比如刚导入一个测试包），
+    // 拿它回退会把数据越救越少。选「体量接近历史最丰富」的最近一份。
+    const all = listBackups().filter((b) => b.ok);
+    if (!all.length) return null;
+    const maxScore = Math.max(...all.map((b) => b.content));
+    const pick = all.find((b) => b.content >= maxScore * 0.8) || all[0];
+    cands = [pick.name].concat(all.filter((b) => b.name !== pick.name).map((b) => b.name));
+  }
+  for (const name of cands) {
+    try {
+      const j = JSON.parse(fs.readFileSync(path.join(BACKUP_DIR, name), 'utf8'));
+      if (!j || typeof j !== 'object' || !j.kitchens || typeof j.kitchens !== 'object') continue;
+      db = j;
+      fs.writeFileSync(DATA_FILE, JSON.stringify(db));
+      return { name, kitchens: Object.keys(db.kitchens).length };
+    } catch (e) { /* 试下一份 */ }
+  }
+  return null;
+}
+
+/** 厨房数骤降多半是代码写坏了：先在日志里喊一声，方便回滚时定位 */
+let lastCount = null;
+function checkDrop() {
+  const n = Object.keys(db.kitchens).length;
+  if (lastCount !== null && lastCount >= 2 && n * 2 < lastCount) {
+    console.error(`WARN kitchens dropped ${lastCount} -> ${n}, 最近的快照在 backups/`);
+  }
+  lastCount = n;
 }
 
 // ---------- 工具 ----------
@@ -351,7 +487,66 @@ const server = http.createServer(async (req, res) => {
 
   // 健康检查
   if (url.pathname === '/api/health') {
-    return send(res, 200, { ok: true, kitchens: Object.keys(db.kitchens).length, now: nowMs() });
+    return send(res, 200, {
+      ok: true,
+      kitchens: Object.keys(db.kitchens).length,
+      now: nowMs(),
+      // 部署后核对数据用：dataState=restored 说明启动时从快照救回过
+      dataState,
+      restoredFrom,
+      backups: listBackups().filter((b) => b.ok).length
+    });
+  }
+
+  // ---------- 运维：备份 / 导出 / 恢复 ----------
+  // 只在配了 ADMIN_TOKEN 的环境可用（本地运维）。托管沙箱没配就是 403，
+  // 跨厨房的全量数据不能靠一个公开接口裸露出去。
+  if (url.pathname.startsWith('/api/admin/') && url.pathname !== '/api/admin/purge-legacy') {
+    const sub = url.pathname.slice('/api/admin/'.length);
+    const body = req.method === 'POST' ? await readBody(req) : {};
+    if (!ADMIN_TOKEN) {
+      return send(res, 403, { ok: false, error: 'admin_disabled', message: '这个环境没配 ADMIN_TOKEN，管理接口已关闭' });
+    }
+    if (String(req.headers['x-admin-token'] || body.token || '') !== ADMIN_TOKEN) {
+      return send(res, 403, { ok: false, error: 'bad_admin_token', message: '管理令牌不对' });
+    }
+    // GET /api/admin/backups —— 快照清单
+    if (sub === 'backups' && req.method === 'GET') {
+      return send(res, 200, {
+        ok: true, dataState, restoredFrom,
+        kitchens: Object.keys(db.kitchens).length,
+        items: listBackups()
+      });
+    }
+    // POST /api/admin/snapshot —— 手动拍一张（部署/改代码前先调一次最稳）
+    if (sub === 'snapshot' && req.method === 'POST') {
+      const name = snapshot('manual');
+      return send(res, 200, { ok: !!name, name, items: listBackups().length });
+    }
+    // GET /api/admin/export —— 全量导出，落成文件就是备份
+    if (sub === 'export' && req.method === 'GET') {
+      return send(res, 200, {
+        ok: true, version: 1, exportedAt: nowMs(),
+        kitchens: Object.keys(db.kitchens).length, db
+      });
+    }
+    // POST /api/admin/restore —— 全量恢复（body 可以是导出包，或是 {name} 指向某份快照）
+    if (sub === 'restore' && req.method === 'POST') {
+      const before = snapshot('before-restore');
+      if (body.name) {
+        const hit = restoreFromBackup(body.name);
+        if (!hit) return send(res, 400, { ok: false, error: 'bad_snapshot' });
+        return send(res, 200, { ok: true, from: hit.name, kitchens: hit.kitchens, snapshot: before });
+      }
+      const payload = body.db || (body.kitchens ? body : null);
+      if (!payload || typeof payload !== 'object' || !payload.kitchens || typeof payload.kitchens !== 'object') {
+        return send(res, 400, { ok: false, error: 'bad_payload' });
+      }
+      db = payload;
+      flush();
+      return send(res, 200, { ok: true, kitchens: Object.keys(db.kitchens).length, snapshot: before });
+    }
+    return send(res, 404, { ok: false, error: 'not_found' });
   }
 
   // POST /api/admin/purge-legacy —— 迁移期一次性：清掉「口令即房间」之前建的厨房
@@ -874,6 +1069,44 @@ const server = http.createServer(async (req, res) => {
       if (typeof body.chefName === 'string' && body.chefName.trim()) k.chefName = body.chefName.trim().slice(0, 12);
       bump(k, 'kitchen_changed');
       return send(res, 200, { ok: true, rev: k.rev });
+    }
+
+    // GET /api/kitchen/:code/export —— 房主把自己这间房整包导出
+    // 指纹已在上面校验过。包里是菜品、订单、食材、聊天密文与聊天密钥包裹，
+    // 聊天正文仍是密文 —— 导出文件泄了也读不出内容，除非口令也泄了。
+    if (parts[3] === 'export' && parts.length === 4 && req.method === 'GET') {
+      return send(res, 200, { ok: true, version: 1, exportedAt: nowMs(), code, kitchen: k });
+    }
+
+    // POST /api/kitchen/:code/restore —— 用导出包整间覆盖回来
+    if (parts[3] === 'restore' && parts.length === 4 && req.method === 'POST') {
+      const body = await readBody(req);
+      const pack = body.kitchen || (body.dishes || body.chat ? body : null);
+      if (!pack || typeof pack !== 'object') {
+        return send(res, 400, { ok: false, error: 'bad_payload', message: '这个包看起来不是厨房备份' });
+      }
+      if (pack.code && String(pack.code).toUpperCase() !== code) {
+        return send(res, 400, { ok: false, error: 'code_mismatch', message: '备份属于另一间厨房' });
+      }
+      const before = snapshot('before-restore-' + code);
+      const next = Object.assign({}, pack, { code });
+      if (!Array.isArray(next.dishes)) next.dishes = [];
+      if (!Array.isArray(next.orders)) next.orders = [];
+      if (!Array.isArray(next.events)) next.events = [];
+      if (!next.chat || typeof next.chat !== 'object' || !Array.isArray(next.chat.items)) {
+        next.chat = { seq: 0, items: [] };
+      }
+      // 口令一律保留当前的：恢复旧备份不该把口令退回去，否则房主当场被锁在门外。
+      next.pass = k.pass;
+      next.rev = (Number(k.rev) || 0) + 1;
+      if (typeof next.chefName !== 'string' || !next.chefName) next.chefName = k.chefName;
+      db.kitchens[code] = next;
+      bump(next, 'kitchen_changed');
+      flush();
+      return send(res, 200, {
+        ok: true, code, snapshot: before,
+        dishes: next.dishes.length, orders: next.orders.length, chat: next.chat.items.length
+      });
     }
 
     // POST /api/kitchen/:code/purge  —— 房主自己关掉这间厨房（要口令指纹，和其他写接口同一道门）
