@@ -317,6 +317,42 @@ fun MeScreen(vm: AppViewModel) {
         )
         Spacer(Modifier.height(9.dp))
         SettingRow(
+            title = "消息通知",
+            sub = if (vm.chatNotify) "后台也会守着 · 有消息在通知栏提醒" else "关闭 · 只有打开 App 才看到新消息",
+            trailing = {
+                Switch(
+                    checked = vm.chatNotify,
+                    onCheckedChange = { vm.toggleChatNotify(it) },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = Tokens.Green,
+                        uncheckedThumbColor = Color.White,
+                        uncheckedTrackColor = Color(0xFFE2D3C6),
+                        uncheckedBorderColor = Color.Transparent
+                    )
+                )
+            }
+        )
+        Spacer(Modifier.height(9.dp))
+        SettingRow(
+            title = "常用语",
+            sub = if (vm.chatQuick) "聊天页上方显示一排快捷招呼语" else "已收起 · 聊天页更干净",
+            trailing = {
+                Switch(
+                    checked = vm.chatQuick,
+                    onCheckedChange = { vm.toggleChatQuick(it) },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = Tokens.Caramel,
+                        uncheckedThumbColor = Color.White,
+                        uncheckedTrackColor = Color(0xFFE2D3C6),
+                        uncheckedBorderColor = Color.Transparent
+                    )
+                )
+            }
+        )
+        Spacer(Modifier.height(9.dp))
+        SettingRow(
             title = "厨房口令",
             sub = when {
                 vm.kitchen.hasPass -> "就是这间房的门牌 · 对方输同一句进来，备份也用它加密"

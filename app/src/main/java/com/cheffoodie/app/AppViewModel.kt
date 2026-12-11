@@ -8,7 +8,11 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.cheffoodie.app.data.AppEvent
 import com.cheffoodie.app.data.CartLine
+import com.cheffoodie.app.data.ChatCrypto
 import com.cheffoodie.app.data.ChatMessage
+import com.cheffoodie.app.data.ChatReply
+import com.cheffoodie.app.data.ChatNotifier
+import com.cheffoodie.app.data.ChatWatchService
 import com.cheffoodie.app.data.CloudClient
 import com.cheffoodie.app.data.CookState
 import com.cheffoodie.app.data.Dish
@@ -110,15 +114,57 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** 本机全量历史。云端只留最近 400 条，这里才是完整的那份，也是备份包的内容 */
     var chat by mutableStateOf<List<ChatMessage>>(emptyList())
         private set
-    /** 服务端当前最大 seq，轮询顺手带回来，用来算未读 */
+
+    /** 服务端当前最大 seq，轮询顺手带回来 */
     var serverChatSeq by mutableStateOf(0L)
         private set
+
+    /** 已经看到哪一条。按房间持久化 —— 之前只存在内存里，一重启就把整段历史算成未读 */
     var lastSeenChatSeq by mutableStateOf(0L)
         private set
+
     var chatLoading by mutableStateOf(false)
         private set
+
+    /** 聊天密钥是否已就位。没就位时发不出去，界面要能说清原因 */
+    var chatKeyReady by mutableStateOf(false)
+        private set
+
+    /** 正在引用哪一条（点「引用」后挂在输入框上方） */
+    var replyTarget by mutableStateOf<ChatMessage?>(null)
+
+    /** 快捷招呼语收不收起来 */
+    var chatQuick by mutableStateOf(store.chatQuick)
+        private set
+
+    /** 后台消息通知开关 */
+    var chatNotify by mutableStateOf(store.chatNotify)
+        private set
+
+    /** 我在这间厨房里的名字：判断一条消息是不是自己发的，靠它 */
+    val myName: String get() = nick.ifBlank { if (role == Role.CHEF) "厨神" else "吃货" }
+
+    /** 本机在这间厨房用过的名字（含改名前），自己发的消息一律不算未读 */
+    var ownNames by mutableStateOf<Set<String>>(emptySet())
+        private set
+
+    private fun rememberOwnName(n: String) {
+        val name = n.trim()
+        if (name.isEmpty() || kitchen.code.isBlank()) return
+        if (!ownNames.contains(name)) ownNames = ownNames + name
+        store.addOwnName(kitchen.code, name)
+    }
+
+    /**
+     * 未读只算**对方**发来的、seq 大于已读游标的消息。
+     * 之前是 serverChatSeq - lastSeenChatSeq，自己发一句也会跳 +1，
+     * 而且重启后游标归零，红点直接变成「整段历史」。
+     */
     val unreadChat: Int
-        get() = (serverChatSeq - lastSeenChatSeq).coerceAtLeast(0).toInt().coerceAtMost(99)
+        get() = chat.count { m ->
+            m.seq > lastSeenChatSeq && m.seq > 0 && m.from.isNotBlank() &&
+                m.from != myName && !ownNames.contains(m.from)
+        }.coerceAtMost(99)
 
     // —— 口令 ——
     /** 本机记住的口令（Keystore 加密存的）。空串表示没设过 */
@@ -397,6 +443,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             kitchen = Kitchen(code = r.code, chefName = chef, isOpen = true, hasPass = true)
             nick = chef
             store.nickName = nick
+            rememberOwnName(chef)
             store.lastCode = r.code
             store.saveKitchen(kitchen)
             // 口令自己这一份也留住：备份加密要用它，两台手机得是同一句
@@ -417,6 +464,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
             seed.forEach { c.pushDish(r.code, it) }
             c.pushPantry(r.code, pantry)
+            // 建房当场把聊天密钥立起来：对方一进门就能拆开，不必等谁先发第一句
+            ensureChatKey()
+            startWatchIfNeeded()
         }
     }
 
@@ -445,6 +495,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             )
             nick = who
             store.nickName = nick
+            rememberOwnName(who)
             store.lastCode = r.code
             store.saveKitchen(kitchen)
             pass = p
@@ -463,6 +514,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 lastRev = st.rev; synced = true; connected = true
                 loadLocalChat()
             }
+            ensureChatKey()
+            startWatchIfNeeded()
         }
     }
 
@@ -985,6 +1038,111 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun loadLocalChat() {
         val code = kitchen.code
         chat = if (code.isBlank()) emptyList() else store.loadChat(code).sortedBy { it.at }
+        ownNames = if (code.isBlank()) emptySet() else store.ownNames(code)
+        val saved = if (code.isBlank()) 0L else store.chatSeenSeq(code)
+        // 老用户升级上来时没有游标：把现存历史视为「已看过」，
+        // 否则一进门就是 99+，红点从此再也消不掉。
+        val top = chat.maxOfOrNull { it.seq } ?: 0L
+        lastSeenChatSeq = if (saved > 0L) saved else top
+        if (code.isNotBlank() && saved == 0L && top > 0L) store.saveChatSeen(code, top)
+        chatKey = null
+        chatSalt = ""
+        chatKeyReady = false
+    }
+
+    // —— 聊天密钥 ——
+
+    private var chatKey: ByteArray? = null
+    private var chatSalt: String = ""
+    private val chatKeyLock = kotlinx.coroutines.sync.Mutex()
+
+    private fun cacheChatKey(key: ByteArray, saltB64: String) {
+        chatKey = key
+        chatSalt = saltB64
+        chatKeyReady = true
+        val code = kitchen.code
+        if (code.isNotBlank()) store.saveChatKey(code, key, saltB64)
+    }
+
+    /**
+     * 拿到这间厨房的聊天密钥。
+     *
+     * 首次进来时云端还没有：客户端生成一把，用口令派生的 KEK 包好推上去。
+     * 以后任何一台设备只要口令对得上，就能把同一把钥匙拆出来 —— 而云端始终握着的是密文。
+     *
+     * 三种拿不到的情况一律返回 null，绝不在「拆不开」的时候覆盖云端的包裹：
+     * 那会把另一台手机能读的历史一起作废。
+     */
+    private suspend fun ensureChatKey(force: Boolean = false): ByteArray? {
+        chatKeyLock.lock()
+        try {
+            val code = kitchen.code
+            val c = cloud
+            if (code.isBlank() || c == null || pass.isBlank()) return null
+            if (!force) {
+                chatKey?.let { return it }
+                store.loadChatKey(code)?.let { (k, salt) ->
+                    if (salt.isNotBlank()) { cacheChatKey(k, salt); return k }
+                }
+            }
+
+            val meta = c.fetchChatKey(code) ?: return null
+            if (meta.wrap.isNotBlank() && meta.salt.isNotBlank()) {
+                val k = ChatCrypto.unwrapKey(meta.wrap, pass, meta.salt) ?: return null
+                cacheChatKey(k, meta.salt)
+                return k
+            }
+
+            val fresh = ChatCrypto.newKey()
+            val saltB64 = ChatCrypto.b64(ChatCrypto.newSalt())
+            val salt = ChatCrypto.unb64(saltB64) ?: return null
+            val wrap = ChatCrypto.wrapKey(fresh, pass, salt) ?: return null
+            if (!c.pushChatKey(code, saltB64, wrap)) return null
+            cacheChatKey(fresh, saltB64)
+            return fresh
+        } finally {
+            chatKeyLock.unlock()
+        }
+    }
+
+    /** 改口令后用新口令重新包一次聊天密钥：历史消息照旧能读，云端换的只是外壳 */
+    private suspend fun rewrapChatKey(newPass: String): Boolean {
+        val code = kitchen.code
+        val c = cloud ?: return false
+        if (code.isBlank()) return false
+        val cached = store.loadChatKey(code)
+        val key = chatKey ?: cached?.first ?: return false
+        val saltB64 = chatSalt.ifBlank { cached?.second.orEmpty() }
+        val salt = ChatCrypto.unb64(saltB64) ?: return false
+        val wrap = ChatCrypto.wrapKey(key, newPass, salt) ?: return false
+        if (!c.pushChatKey(code, saltB64, wrap)) return false
+        chatKey = key
+        chatSalt = saltB64
+        chatKeyReady = true
+        store.saveChatKey(code, key, saltB64)
+        return true
+    }
+
+    /** 解一条下行消息：云端给的是密文，本机看完就只留明文 */
+    private fun decryptOne(m: ChatMessage, key: ByteArray?, code: String): ChatMessage {
+        if (m.enc.isBlank()) return m
+        if (key == null) return m.copy(text = "加密消息 · 本机还没拿到钥匙", enc = "")
+        val plain = ChatCrypto.open(m.enc, key, code) ?: return m.copy(text = "这条打不开了（口令换过？）", enc = "")
+        val o = runCatching { org.json.JSONObject(plain) }.getOrNull()
+            ?: return m.copy(text = plain, enc = "")
+        val r = o.optJSONObject("r")?.let {
+            ChatReply(it.optString("id"), it.optString("from"), it.optString("p"))
+        }
+        return m.copy(text = o.optString("t"), reply = r, enc = "")
+    }
+
+    /** 上行载荷：正文和引用一起加密，云端连「在回复哪一句」都看不到 */
+    private fun payloadOf(m: ChatMessage): String {
+        val o = org.json.JSONObject().put("t", m.text)
+        m.reply?.let { r ->
+            o.put("r", org.json.JSONObject().put("id", r.id).put("from", r.from).put("p", r.preview))
+        }
+        return o.toString()
     }
 
     /** 口令从本机读回来（Keystore 解密），换厨房时也要重读 */
@@ -992,7 +1150,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         pass = if (kitchen.code.isBlank()) "" else store.loadPass(kitchen.code)
     }
 
-    /** 增量拉取：只取 seq 大于本机游标的部分 */
+    /** 增量拉取：只取 seq 大于本机游标的部分，拿到密文就地解开再落盘 */
     fun refreshChat(onDone: (() -> Unit)? = null) {
         val c = cloud
         val code = kitchen.code
@@ -1001,25 +1159,32 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         chatLoading = true
         viewModelScope.launch {
             try {
+                val key = ensureChatKey()
                 val cursor = chat.maxOfOrNull { it.seq } ?: 0L
                 val res = c.fetchChat(code, cursor)
                 if (res != null) {
                     val (seq, list) = res
                     if (list.isNotEmpty()) {
-                        chat = (chat + list).distinctBy { it.id }.sortedBy { it.at }
+                        val plain = list.map { decryptOne(it, key, code) }
+                        chat = (chat + plain).distinctBy { it.id }.sortedBy { it.at }
                         store.saveChat(code, chat)
                     }
                     if (seq > serverChatSeq) serverChatSeq = seq
                 }
             } finally {
                 chatLoading = false
+                // 正站在聊天页：拉下来的就算看过了，红点别自己亮着
+                if (current is Route.Chat) markChatSeen()
                 onDone?.invoke()
             }
         }
     }
 
     fun markChatSeen() {
-        lastSeenChatSeq = serverChatSeq
+        val top = maxOf(serverChatSeq, chat.maxOfOrNull { it.seq } ?: 0L)
+        if (kitchen.code.isNotBlank()) store.saveChatSeen(kitchen.code, top)
+        if (top > lastSeenChatSeq) lastSeenChatSeq = top
+        ChatNotifier.clear(getApplication())
     }
 
     fun openChat() {
@@ -1029,37 +1194,90 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         refreshChat()
     }
 
+    fun toggleChatQuick(on: Boolean) {
+        chatQuick = on
+        store.chatQuick = on
+    }
+
+    fun toggleChatNotify(on: Boolean) {
+        chatNotify = on
+        store.chatNotify = on
+        val ctx = getApplication<Application>()
+        if (on) ChatWatchService.start(ctx) else ChatWatchService.stop(ctx)
+        if (!on) ChatNotifier.clear(ctx)
+    }
+
+    /**
+     * 建房/进房之后把后台守候拉起来。
+     *
+     * 之前只在两处启动：App 冷启动时（那时还没厨房，条件不成立）和设置里的开关。
+     * 结果默认开着通知的新用户，从开张那一刻起就永远收不到后台提醒 —— 必须先手动关一次再开。
+     */
+    private fun startWatchIfNeeded() {
+        if (!chatNotify || store.lastCode.isBlank()) return
+        ChatWatchService.start(getApplication())
+    }
+
+    /** 引用某一条：挂在输入框上方，下一条发出去时带上 */
+    fun setReply(m: ChatMessage?) { replyTarget = m }
+
+    /** 库里存的是相对路径，显示时再拼完整地址 */
+    fun photoUrl(path: String): String = cloud?.photoUrl(path) ?: path
+
+    /** 聊天图解密要用它；没就位时界面会显示占位而不是崩 */
+    fun chatPhotoKey(): ByteArray? = chatKey
+
+    private fun previewOf(m: ChatMessage): String = when {
+        m.isImage -> "［图片］"
+        m.isNudge -> "拍了拍"
+        m.isSticker -> "［表情］"
+        else -> m.text.take(40)
+    }
+
+    private fun replyOf(): ChatReply? = replyTarget?.let { m ->
+        ChatReply(id = m.id, from = m.from, preview = previewOf(m))
+    }
+
     fun sendText(text: String) {
         val t = text.trim()
         if (t.isBlank()) return
-        enqueue(ChatMessage(from = nick.ifBlank { if (role == Role.CHEF) "厨神" else "吃货" }, kind = "text", text = t))
+        val r = replyOf()
+        replyTarget = null
+        enqueue(ChatMessage(from = myName, kind = "text", text = t, reply = r))
     }
 
-    /** 图片先压再传，传成功才落一条图片消息；失败就明确失败，不留半成品 */
+    /** 表情包：整条就是一张大表情，和文字消息分开走 */
+    fun sendSticker(sticker: String) {
+        val r = replyOf()
+        replyTarget = null
+        enqueue(ChatMessage(from = myName, kind = "sticker", text = sticker, reply = r))
+    }
+
+    /** 拍一拍：不占正文，只有一行居中提示 */
+    fun sendNudge() {
+        if (kitchen.code.isBlank()) return
+        enqueue(ChatMessage(from = myName, kind = "nudge", text = ""))
+    }
+
+    /**
+     * 图片：先在本机落一条「上传中」的占位（有即时反馈），再压/加密/上传/发消息。
+     * 之前是「先传后落消息」，一旦上传或建消息失败，界面上什么都没有，点重试也无从点起。
+     */
     fun sendImage(bytes: ByteArray) {
         val c = cloud
-        val code = kitchen.code
-        if (c == null || code.isBlank()) {
+        if (c == null || kitchen.code.isBlank()) {
             showBanner(Banner(++bannerSeq, "还没连上云端", "图片需要联网才能发出去", Tokens.Red, Glyph.Close))
             return
         }
-        viewModelScope.launch {
-            val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
-            val path = c.uploadChatPhoto(code, b64)
-            if (path == null) {
-                showBanner(Banner(++bannerSeq, "图片没传上去", "网速不稳，稍后再试一次", Tokens.Red, Glyph.Close))
-                return@launch
-            }
-            enqueue(
-                ChatMessage(
-                    from = nick.ifBlank { if (role == Role.CHEF) "厨神" else "吃货" },
-                    kind = "image", photo = path, text = ""
-                )
-            )
-        }
+        val r = replyOf()
+        replyTarget = null
+        val m = ChatMessage(from = myName, kind = "image", photo = null, photoEnc = true, reply = r)
+        pendingImages[m.id] = bytes
+        store.savePendingPhoto(m.id, bytes)
+        enqueue(m)
     }
 
-    /** 从相册选一张：复制进私有目录 → 长边 960 / q75 压缩 → 上传 → 落一条图片消息 */
+    /** 从相册选一张：复制进私有目录 → 长边 960 / q75 压缩 → 加密上传 → 落一条图片消息 */
     fun sendImageFromUri(uri: android.net.Uri) {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val path = store.importPhoto(uri) ?: return@launch
@@ -1069,33 +1287,71 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 先本机落下（乐观），再推服务端；推失败标红，可重试 */
+    /** 图片字节只在本机内存里留到发出去为止，重试才有东西可重传 */
+    private val pendingImages = mutableMapOf<String, ByteArray>()
+
+    /** 先本机落下（乐观），再加密推服务端；推失败标红，可重试 */
     private fun enqueue(m: ChatMessage) {
+        rememberOwnName(m.from)
         val pending = m.copy(seq = 0L, state = "SENDING", at = System.currentTimeMillis())
         chat = (chat + pending).sortedBy { it.at }
         store.saveChat(kitchen.code, chat)
+        pushChat(pending)
+    }
 
-        val c = cloud ?: run {
-            chat = chat.map { if (it.id == pending.id) pending.copy(state = "FAILED") else it }
-            return
-        }
+    private fun markFailed(id: String) {
+        chat = chat.map { if (it.id == id) it.copy(state = "FAILED") else it }
+        store.saveChat(kitchen.code, chat)
+    }
+
+    private fun pushChat(pending: ChatMessage) {
+        val c = cloud ?: return markFailed(pending.id)
         viewModelScope.launch {
-            val sent = c.sendChat(kitchen.code, pending)
-            if (sent == null) {
-                chat = chat.map { if (it.id == pending.id) pending.copy(state = "FAILED") else it }
-            } else {
-                chat = (chat.filterNot { it.id == pending.id } + sent)
-                    .distinctBy { it.id }.sortedBy { it.at }
-                if (sent.seq > serverChatSeq) serverChatSeq = sent.seq
+            val code = kitchen.code
+            val key = ensureChatKey()
+            if (key == null) return@launch markFailed(pending.id)
+
+            var msg = pending
+            if (msg.isImage && msg.photo == null) {
+                // 内存里没有就从磁盘捞：进程被杀过也能接着重试
+                val bytes = pendingImages[pending.id] ?: store.pendingPhoto(pending.id)
+                if (bytes == null) {
+                    markFailed(pending.id)
+                    showBanner(
+                        Banner(++bannerSeq, "这张图没能留在本机", "重新从相册选一张发吧", Tokens.Red, Glyph.Close)
+                    )
+                    return@launch
+                }
+                val sealed = ChatCrypto.sealBytes(bytes, key, code) ?: return@launch markFailed(pending.id)
+                val path = c.uploadChatPhoto(code, ChatCrypto.b64(sealed)) ?: return@launch markFailed(pending.id)
+                msg = msg.copy(photo = path, photoEnc = true)
+                // 图已经传上去了，把路径写回列表：重试时不必再传一遍
+                chat = chat.map { if (it.id == pending.id) it.copy(photo = path, photoEnc = true) else it }
+                store.saveChat(code, chat)
             }
-            store.saveChat(kitchen.code, chat)
+
+            val enc = ChatCrypto.seal(payloadOf(msg), key, code) ?: return@launch markFailed(pending.id)
+            val sent = c.sendChat(code, msg.copy(text = "", reply = null, enc = enc))
+            if (sent == null) {
+                markFailed(pending.id)
+            } else {
+                pendingImages.remove(pending.id)
+                store.deletePendingPhoto(pending.id)
+                // 服务端回的是密文，本机这份保持明文（界面、搜索都要用）
+                chat = chat.map {
+                    if (it.id == pending.id) msg.copy(seq = sent.seq, at = sent.at, state = "", enc = "") else it
+                }.distinctBy { it.id }.sortedBy { it.at }
+                if (sent.seq > serverChatSeq) serverChatSeq = sent.seq
+                store.saveChat(code, chat)
+            }
         }
     }
 
     fun retryChat(id: String) {
         val m = chat.firstOrNull { it.id == id && it.state == "FAILED" } ?: return
         chat = chat.filterNot { it.id == id }
-        enqueue(m)
+        store.saveChat(kitchen.code, chat)
+        enqueue(m.copy(state = "", at = System.currentTimeMillis()))
     }
 
     // —— 口令 ——
@@ -1121,6 +1377,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     pass = p
                     passRejected = false
                     store.savePass(code, p)
+                    // 换了口令就等于换了一把拆封的钥匙：本机缓存的聊天密钥要按新口令重拆一次
+                    loadLocalChat()
+                    refreshChat()
                     onResult(true, "")
                 }
                 r.ok -> onResult(false, "这句话对应的是另一间厨房")
@@ -1138,14 +1397,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (np.isEmpty()) { onResult(false, "口令不能为空"); return }
         if (np.codePointCount(0, np.length) > 20) { onResult(false, "口令最多 20 个字符"); return }
         viewModelScope.launch {
+            // 改口令必须连带重包聊天密钥，所以先把钥匙拿到手：
+            // 拿不到就别改 —— 否则对方用新口令进来会解不开这间房的历史。
+            if (ensureChatKey() == null) {
+                onResult(false, "聊天钥匙还没拿到（检查网络），先别改口令")
+                return@launch
+            }
             val res = c.setPassDetailed(code, np, op)
             if (res.ok) {
+                // 先让指纹跟上新口令，再拿它去推新外壳；顺序反了会 401
                 pass = np
                 passRejected = false
                 store.savePass(code, np)
+                val rewrapped = rewrapChatKey(np)
                 kitchen = kitchen.copy(hasPass = true)
                 store.saveKitchen(kitchen)
-                onResult(true, "")
+                if (rewrapped) onResult(true, "")
+                else onResult(false, "口令改了，但聊天钥匙没换成新壳，让对方用新口令重进一次再试")
             } else {
                 onResult(false, res.error.ifBlank {
                     if (op.isBlank()) "设置失败，检查网络" else "原口令不对"
@@ -1374,10 +1642,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         store.saveKitchen(kitchen)
         store.savePantry(pantry)
 
-        // 聊天：只比对序号，内容走独立接口。在聊天页时顺手把新消息拉下来。
+        // 聊天：只比对序号，内容走独立接口。
+        // 有新消息就增量拉一次（哪怕不在聊天页）—— 否则首页红点永远不亮。
         if (st.chatSeq > serverChatSeq) {
             serverChatSeq = st.chatSeq
-            if (current is Route.Chat) refreshChat()
+            refreshChat()
         }
         cookStates = st.cook
 

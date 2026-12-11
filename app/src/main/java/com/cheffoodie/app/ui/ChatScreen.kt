@@ -2,12 +2,15 @@ package com.cheffoodie.app.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -24,29 +27,43 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cheffoodie.app.AppViewModel
+import com.cheffoodie.app.data.ChatCrypto
 import com.cheffoodie.app.data.ChatMessage
 import com.cheffoodie.app.data.Role
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -59,12 +76,37 @@ private val QUICK_PHRASES = listOf(
     "还要一碗饭"
 )
 
+/** 面板里那排小表情：点了插进输入框，和文字一起发出去 */
+private val EMOJIS = listOf(
+    "😀", "😂", "😅", "😍", "🥲", "😭", "😡", "😴",
+    "👍", "👏", "🙏", "🔥", "❤️", "🎉", "🍜", "🥢",
+    "🍚", "🌶️", "🍲", "🥟", "🍳", "🍗", "🍰", "☕"
+)
+
+/** 表情包：整条就是一张大表情，不占正文 */
+private val STICKERS = listOf(
+    "🍜" to "来一碗", "🥢" to "开吃", "🔥" to "火气上头", "😋" to "太香了",
+    "🙏" to "辛苦了", "👌" to "收到", "🥲" to "好吃到哭", "😴" to "困成狗",
+    "🌶️" to "辣哭", "🍚" to "再来一碗", "🐟" to "摸鱼中", "🎉" to "开张啦"
+)
+
+/** 两条消息隔这么久（或跨天）就插一条居中的时间 */
+private const val SEGMENT_GAP_MS = 5 * 60 * 1000L
+
+private sealed interface ChatRow {
+    data class Seg(val at: Long) : ChatRow
+    data class Msg(val m: ChatMessage) : ChatRow
+}
+
 @Composable
 fun ChatScreen(vm: AppViewModel) {
     val isChef = vm.role == Role.CHEF
     val otherName = if (isChef) "吃货" else (vm.kitchen.chefName.ifBlank { "厨神" })
     var draft by remember { mutableStateOf("") }
+    var panel by remember { mutableStateOf("") }        // "" / "emoji" / "sticker"
+    var showQuick by remember { mutableStateOf(vm.chatQuick) }
     val listState = rememberLazyListState()
+    val clipboard = LocalClipboardManager.current
 
     val pickImage = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent()
@@ -75,13 +117,24 @@ fun ChatScreen(vm: AppViewModel) {
         if (vm.chat.isNotEmpty()) listState.animateScrollToItem(vm.chat.lastIndex)
     }
 
-    Column(
-        Modifier.fillMaxSize().background(Tokens.Cream)
-    ) {
+    val rows = remember(vm.chat) { buildRows(vm.chat) }
+
+    Column(Modifier.fillMaxSize().background(Tokens.Cream)) {
         AppTopBar(
             title = "打个招呼",
             onBack = { vm.pop() },
-            subtitle = if (vm.kitchen.code.isBlank()) "还没进厨房" else "和 $otherName 说句话"
+            subtitle = if (vm.kitchen.code.isBlank()) "还没进厨房" else "和 $otherName 说句话 · 端到端加密",
+            right = {
+                // 拍一拍：不打扰正文，只留一行「拍了拍」
+                Box(
+                    Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(Tokens.SurfaceWarm)
+                        .clickable { vm.sendNudge() },
+                    contentAlignment = Alignment.Center
+                ) { GlyphIcon(Glyph.Hand, Tokens.Tomato, size = 20.dp) }
+            }
         )
 
         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -94,43 +147,143 @@ fun ChatScreen(vm: AppViewModel) {
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                        start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp
-                    ),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(vm.chat, key = { it.id }) { m ->
-                        Bubble(
-                            msg = m,
-                            mine = m.from == (vm.nick.ifBlank { if (isChef) "厨神" else "吃货" }),
-                            onRetry = { vm.retryChat(m.id) }
-                        )
+                    itemsIndexed(rows, key = { _, r ->
+                        when (r) {
+                            is ChatRow.Seg -> "seg-${r.at}"
+                            is ChatRow.Msg -> r.m.id
+                        }
+                    }) { i, r ->
+                        when (r) {
+                            is ChatRow.Seg -> TimeDivider(r.at)
+                            is ChatRow.Msg -> {
+                                val m = r.m
+                                when {
+                                    m.isNudge -> NudgeLine(m, vm.myName, otherName)
+                                    else -> Bubble(
+                                        msg = m,
+                                        // 一串连着的消息只在最后一条下面标时间，每条都标太吵
+                                        // 单独一条的时间已经由上面的分段说了，别重复标一遍
+                                        showTime = (i == rows.lastIndex || rows[i + 1] is ChatRow.Seg) &&
+                                            (i == 0 || rows[i - 1] !is ChatRow.Seg),
+                                        mine = m.from == vm.myName,
+                                        otherName = otherName,
+                                        photoUrl = { p -> vm.photoUrl(p) },
+                                        photoKey = { vm.chatPhotoKey() },
+                                        kitchenCode = vm.kitchen.code,
+                                        onRetry = { vm.retryChat(m.id) },
+                                        onQuote = { vm.setReply(m) },
+                                        onCopy = { clipboard.setText(AnnotatedString(m.text)) },
+                                        onNudge = { vm.sendNudge() }
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
 
-        // 快捷招呼语
-        androidx.compose.foundation.lazy.LazyRow(
-            modifier = Modifier.fillMaxWidth(),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            items(QUICK_PHRASES) { p ->
-                Box(
-                    Modifier
-                        .clip(RoundedCornerShape(Tokens.RPill))
-                        .background(Tokens.Surface)
-                        .border(1.dp, Tokens.Line, RoundedCornerShape(Tokens.RPill))
-                        .clickable { vm.sendText(p) }
-                        .padding(horizontal = 13.dp, vertical = 9.dp)
+        // 快捷招呼语：给个小叉，嫌占地方就收起来（设置里也能再打开）
+        if (showQuick) {
+            Row(
+                Modifier.fillMaxWidth().padding(bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                LazyRow(
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(p, fontSize = 13.sp, color = Tokens.InkSoft)
+                    items(QUICK_PHRASES) { p ->
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(Tokens.RPill))
+                                .background(Tokens.Surface)
+                                .border(1.dp, Tokens.Line, RoundedCornerShape(Tokens.RPill))
+                                .clickable { vm.sendText(p) }
+                                .padding(horizontal = 13.dp, vertical = 9.dp)
+                        ) {
+                            Text(p, fontSize = 13.sp, color = Tokens.InkSoft)
+                        }
+                    }
                 }
+                Box(
+                    Modifier.size(44.dp).clickable {
+                        showQuick = false
+                        vm.toggleChatQuick(false)
+                    },
+                    contentAlignment = Alignment.Center
+                ) { GlyphIcon(Glyph.Close, Tokens.InkFaint, size = 14.dp) }
+            }
+        } else {
+            Box(
+                Modifier.fillMaxWidth().clickable {
+                    showQuick = true
+                    vm.toggleChatQuick(true)
+                }.padding(vertical = 2.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("展开常用语", fontSize = 11.sp, color = Tokens.InkFaint)
             }
         }
 
-        // 输入区：相机 + 输入框 + 发送
+        // 引用条：挂在输入框上方，发出去就带上
+        vm.replyTarget?.let { target ->
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Tokens.SurfaceWarm)
+                    .padding(start = 10.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    Modifier
+                        .width(2.dp)
+                        .height(26.dp)
+                        .background(Tokens.Tomato, RoundedCornerShape(1.dp))
+                )
+                Spacer(Modifier.width(8.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "回复 ${target.from.ifBlank { otherName }}",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Tokens.Tomato
+                    )
+                    Text(
+                        previewOf(target),
+                        fontSize = 11.5.sp,
+                        color = Tokens.InkFaint,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Box(
+                    Modifier.size(36.dp).clickable { vm.setReply(null) },
+                    contentAlignment = Alignment.Center
+                ) { GlyphIcon(Glyph.Close, Tokens.InkFaint, size = 14.dp) }
+            }
+        }
+
+        // 表情 / 表情包面板
+        if (panel.isNotEmpty()) {
+            EmojiPanel(
+                mode = panel,
+                onMode = { panel = it },
+                onEmoji = { e -> if (draft.length < 290) draft += e },
+                onSticker = { s ->
+                    vm.sendSticker(s)
+                    panel = ""
+                }
+            )
+        }
+
+        // 输入区：相机 + 输入框 + 表情 + 发送
         Row(
             Modifier
                 .fillMaxWidth()
@@ -158,7 +311,18 @@ fun ChatScreen(vm: AppViewModel) {
                 )
             }
 
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(6.dp))
+
+            Box(
+                Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(if (panel.isNotEmpty()) Tokens.RedSoft else Color.Transparent)
+                    .clickable { panel = if (panel.isEmpty()) "emoji" else "" },
+                contentAlignment = Alignment.Center
+            ) { GlyphIcon(Glyph.Smile, if (panel.isNotEmpty()) Tokens.Tomato else Tokens.InkSoft, size = 21.dp) }
+
+            Spacer(Modifier.width(4.dp))
 
             Box(
                 Modifier
@@ -168,6 +332,7 @@ fun ChatScreen(vm: AppViewModel) {
                     .clickable(enabled = draft.isNotBlank()) {
                         vm.sendText(draft)
                         draft = ""
+                        panel = ""
                     },
                 contentAlignment = Alignment.Center
             ) {
@@ -181,64 +346,219 @@ fun ChatScreen(vm: AppViewModel) {
     }
 }
 
+// ---------- 时间分段 ----------
+
+private fun buildRows(list: List<ChatMessage>): List<ChatRow> {
+    val out = ArrayList<ChatRow>(list.size + 8)
+    var prev: ChatMessage? = null
+    for (m in list) {
+        val p = prev
+        if (p == null || m.at - p.at >= SEGMENT_GAP_MS || !sameDay(p.at, m.at)) {
+            out += ChatRow.Seg(m.at)
+        }
+        out += ChatRow.Msg(m)
+        prev = m
+    }
+    return out
+}
+
+private fun sameDay(a: Long, b: Long): Boolean {
+    val ca = Calendar.getInstance().apply { timeInMillis = a }
+    val cb = Calendar.getInstance().apply { timeInMillis = b }
+    return ca.get(Calendar.YEAR) == cb.get(Calendar.YEAR) &&
+        ca.get(Calendar.DAY_OF_YEAR) == cb.get(Calendar.DAY_OF_YEAR)
+}
+
+/** 钉钉那种：隔得久了给一条居中的时间，扫一眼就知道哪句是哪个时段说的 */
 @Composable
-private fun Bubble(msg: ChatMessage, mine: Boolean, onRetry: () -> Unit) {
+private fun TimeDivider(at: Long) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+        Box(
+            Modifier
+                .clip(RoundedCornerShape(Tokens.RPill))
+                .background(Tokens.SurfaceDeep)
+                .padding(horizontal = 10.dp, vertical = 4.dp)
+        ) {
+            Text(fmtSegment(at), fontSize = 10.5.sp, color = Tokens.InkFaint)
+        }
+    }
+}
+
+private fun fmtSegment(at: Long): String {
+    if (at <= 0L) return ""
+    val now = System.currentTimeMillis()
+    val hm = SimpleDateFormat("HH:mm", Locale.CHINA).format(Date(at))
+    if (sameDay(now, at)) return hm
+    val yest = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1) }.timeInMillis
+    if (sameDay(yest, at)) return "昨天 $hm"
+    return SimpleDateFormat("M月d日 HH:mm", Locale.CHINA).format(Date(at))
+}
+
+// ---------- 拍一拍 ----------
+
+@Composable
+private fun NudgeLine(m: ChatMessage, me: String, otherName: String) {
+    val who = m.from.ifBlank { otherName }
+    val target = if (who == me) otherName else me
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 2.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        GlyphIcon(Glyph.Hand, Tokens.InkFaint, size = 13.dp)
+        Spacer(Modifier.width(5.dp))
+        Text(
+            "$who 拍了拍 $target",
+            fontSize = 11.sp,
+            color = Tokens.InkFaint
+        )
+    }
+}
+
+// ---------- 气泡 ----------
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun Bubble(
+    msg: ChatMessage,
+    showTime: Boolean,
+    mine: Boolean,
+    otherName: String,
+    photoUrl: (String) -> String,
+    photoKey: () -> ByteArray?,
+    kitchenCode: String,
+    onRetry: () -> Unit,
+    onQuote: () -> Unit,
+    onCopy: () -> Unit,
+    onNudge: () -> Unit
+) {
+    var menu by remember { mutableStateOf(false) }
+    val failed = msg.state == "FAILED"
+
     Row(
         Modifier.fillMaxWidth(),
         horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start
     ) {
         Column(
             horizontalAlignment = if (mine) Alignment.End else Alignment.Start,
-            modifier = Modifier.widthIn(max = 280.dp)
+            modifier = Modifier.widthIn(max = 300.dp)
         ) {
             if (!mine) {
                 Text(
-                    msg.from.ifBlank { "对方" },
+                    msg.from.ifBlank { otherName },
                     fontSize = 11.sp,
                     color = Tokens.InkFaint,
                     modifier = Modifier.padding(start = 4.dp, bottom = 3.dp)
                 )
             }
 
-            val shape = RoundedCornerShape(
-                topStart = if (mine) 18.dp else 6.dp,
-                topEnd = if (mine) 6.dp else 18.dp,
-                bottomStart = 18.dp,
-                bottomEnd = 18.dp
-            )
-
-            Box(
-                Modifier
-                    .clip(shape)
-                    .background(if (mine) Tokens.Tomato else Tokens.Surface)
-                    .then(
-                        if (mine) Modifier else Modifier.border(1.dp, Tokens.Line, shape)
-                    )
-                    .clickable(
-                        enabled = msg.state == "FAILED",
-                        onClick = onRetry
-                    )
-            ) {
-                if (msg.isImage) {
-                    PhotoOrArt(
-                        photo = msg.photo,
-                        art = 0,
-                        modifier = Modifier
-                            .width(200.dp)
-                            .heightIn(max = 240.dp)
-                    )
-                } else {
-                    Text(
+            Box {
+                when {
+                    msg.isSticker -> Text(
                         msg.text,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        color = if (mine) Color.White else Tokens.Ink,
-                        fontSize = 15.sp
+                        fontSize = 44.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .combinedClickable(
+                                onClick = { if (failed) onRetry() },
+                                onLongClick = { menu = true }
+                            )
+                            .padding(4.dp)
                     )
+
+                    else -> {
+                        val shape = RoundedCornerShape(
+                            topStart = if (mine) 18.dp else 6.dp,
+                            topEnd = if (mine) 6.dp else 18.dp,
+                            bottomStart = 18.dp,
+                            bottomEnd = 18.dp
+                        )
+                        Column(
+                            Modifier
+                                .clip(shape)
+                                .background(if (mine) Tokens.Tomato else Tokens.Surface)
+                                .then(if (mine) Modifier else Modifier.border(1.dp, Tokens.Line, shape))
+                                .combinedClickable(
+                                    onClick = { if (failed) onRetry() },
+                                    onLongClick = { menu = true }
+                                )
+                        ) {
+                            // 引用块：钉钉/微信都这么放，看一眼就知道在接哪句
+                            msg.reply?.let { r ->
+                                Row(
+                                    Modifier
+                                        .padding(start = 12.dp, end = 12.dp, top = 9.dp)
+                                        .fillMaxWidth()
+                                ) {
+                                    Box(
+                                        Modifier
+                                            .width(2.dp)
+                                            .height(24.dp)
+                                            .background(if (mine) Color.White.copy(alpha = 0.5f) else Tokens.Tomato.copy(alpha = 0.5f))
+                                    )
+                                    Spacer(Modifier.width(7.dp))
+                                    Column {
+                                        Text(
+                                            r.from.ifBlank { otherName },
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (mine) Color.White.copy(alpha = 0.85f) else Tokens.Tomato
+                                        )
+                                        Text(
+                                            r.preview,
+                                            fontSize = 11.sp,
+                                            color = if (mine) Color.White.copy(alpha = 0.7f) else Tokens.InkFaint,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (msg.isImage) {
+                                ChatPhoto(msg, photoUrl, photoKey, kitchenCode)
+                            } else {
+                                Text(
+                                    msg.text,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    color = if (mine) Color.White else Tokens.Ink,
+                                    fontSize = 15.sp
+                                )
+                            }
+                        }
+                    }
+                }
+
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(
+                        text = { Text("引用回复", fontSize = 14.sp) },
+                        onClick = { menu = false; onQuote() }
+                    )
+                    if (msg.text.isNotBlank()) {
+                        DropdownMenuItem(
+                            text = { Text("复制", fontSize = 14.sp) },
+                            onClick = { menu = false; onCopy() }
+                        )
+                    }
+                    if (!mine) {
+                        DropdownMenuItem(
+                            text = { Text("拍一拍", fontSize = 14.sp) },
+                            onClick = { menu = false; onNudge() }
+                        )
+                    }
+                    if (failed) {
+                        DropdownMenuItem(
+                            text = { Text("重新发送", fontSize = 14.sp) },
+                            onClick = { menu = false; onRetry() }
+                        )
+                    }
                 }
             }
 
+            if (!showTime && !failed) return@Column
             Row(
-                Modifier.padding(top = 3.dp, start = 4.dp, end = 4.dp),
+                Modifier.padding(top = 3.dp, start = 4.dp, end = 4.dp)
+                    .then(if (failed) Modifier.clickable { onRetry() } else Modifier),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
@@ -248,21 +568,181 @@ private fun Bubble(msg: ChatMessage, mine: Boolean, onRetry: () -> Unit) {
                         else -> fmtTime(msg.at)
                     },
                     fontSize = 10.sp,
-                    color = if (msg.state == "FAILED") Tokens.Red else Tokens.InkFaint,
-                    fontWeight = if (msg.state == "FAILED") FontWeight.SemiBold else FontWeight.Normal
+                    color = if (failed) Tokens.Red else Tokens.InkFaint,
+                    fontWeight = if (failed) FontWeight.SemiBold else FontWeight.Normal
                 )
             }
         }
     }
 }
 
+// ---------- 聊天图：下载 → 解密 → 解码 ----------
+
+private val chatPhotoCache = object :
+    android.util.LruCache<String, ImageBitmap>(20 * 1024) {
+    override fun sizeOf(key: String, value: ImageBitmap): Int = value.width * value.height * 4 / 1024
+}
+
+@Composable
+private fun ChatPhoto(
+    msg: ChatMessage,
+    photoUrl: (String) -> String,
+    photoKey: () -> ByteArray?,
+    kitchenCode: String
+) {
+    val path = msg.photo
+    val bmp by produceState<ImageBitmap?>(path?.let { chatPhotoCache.get(it) }, path) {
+        if (path != null && value == null) {
+            value = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                loadChatPhoto(photoUrl(path), photoKey(), kitchenCode)
+            }
+            value?.let { chatPhotoCache.put(path, it) }
+        }
+    }
+    val image = bmp
+    when {
+        path == null -> Box(
+            Modifier
+                .width(200.dp)
+                .heightIn(min = 120.dp, max = 240.dp)
+                .background(Tokens.SurfaceWarm),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                if (msg.state == "SENDING") "图片上传中…" else "图片没传上去\n点一下重试",
+                fontSize = 12.sp,
+                color = Tokens.InkFaint,
+                textAlign = TextAlign.Center
+            )
+        }
+
+        image == null -> Box(
+            Modifier
+                .width(200.dp)
+                .height(150.dp)
+                .background(Tokens.SurfaceWarm),
+            contentAlignment = Alignment.Center
+        ) { Text("图片加载中…", fontSize = 12.sp, color = Tokens.InkFaint) }
+
+        else -> {
+            // 按原图比例给尺寸：固定 200×240 会把宽图裁成方块，菜拍了一半就没了
+            val maxW = 220.dp
+            val maxH = 280.dp
+            val ratio = image.width.toFloat() / image.height.coerceAtLeast(1).toFloat()
+            var w = maxW
+            var h = w / ratio
+            if (h > maxH) {
+                h = maxH
+                w = h * ratio
+            }
+            androidx.compose.foundation.Image(
+                bitmap = image,
+                contentDescription = null,
+                modifier = Modifier.size(w, h),
+                contentScale = ContentScale.Crop
+            )
+        }
+    }
+}
+
+private fun loadChatPhoto(url: String, key: ByteArray?, code: String): ImageBitmap? = runCatching {
+    val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+    conn.connectTimeout = 8000
+    conn.readTimeout = 12000
+    val raw = conn.inputStream.use { it.readBytes() }
+    // 新图是密文，旧图是明文：解不开就按原样解码，别让历史图片变成一块灰
+    val bytes = if (key != null) ChatCrypto.openBytes(raw, key, code) ?: raw else raw
+    android.graphics.BitmapFactory.decodeByteArray(
+        bytes, 0, bytes.size, android.graphics.BitmapFactory.Options().apply { inSampleSize = 2 }
+    )?.asImageBitmap()
+}.getOrNull()
+
+// ---------- 表情面板 ----------
+
+@Composable
+private fun EmojiPanel(
+    mode: String,
+    onMode: (String) -> Unit,
+    onEmoji: (String) -> Unit,
+    onSticker: (String) -> Unit
+) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
+            .background(Tokens.Surface)
+            .padding(top = 8.dp, bottom = 6.dp)
+    ) {
+        Row(Modifier.padding(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PanelTab("表情", mode == "emoji", Tokens.Tomato) { onMode("emoji") }
+            PanelTab("表情包", mode == "sticker", Tokens.Green) { onMode("sticker") }
+        }
+        if (mode == "emoji") {
+            androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+                columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(8),
+                modifier = Modifier.heightIn(max = 180.dp).padding(horizontal = 8.dp, vertical = 6.dp)
+            ) {
+                items(EMOJIS.size) { i ->
+                    val e = EMOJIS[i]
+                    Box(
+                        Modifier.size(40.dp).clickable { onEmoji(e) },
+                        contentAlignment = Alignment.Center
+                    ) { Text(e, fontSize = 22.sp) }
+                }
+            }
+        } else {
+            androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+                columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(4),
+                modifier = Modifier.heightIn(max = 210.dp).padding(horizontal = 8.dp, vertical = 6.dp)
+            ) {
+                items(STICKERS.size) { i ->
+                    val (face, label) = STICKERS[i]
+                    Column(
+                        Modifier
+                            .padding(4.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Tokens.SurfaceWarm)
+                            .clickable { onSticker(face) }
+                            .padding(vertical = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(face, fontSize = 26.sp)
+                        Text(label, fontSize = 9.5.sp, color = Tokens.InkFaint, maxLines = 1)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PanelTab(label: String, active: Boolean, tone: Color, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(Tokens.RPill))
+            .background(if (active) tone.copy(alpha = 0.12f) else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+    ) {
+        Text(
+            label,
+            fontSize = 12.sp,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (active) tone else Tokens.InkFaint
+        )
+    }
+}
+
+private fun previewOf(m: ChatMessage): String = when {
+    m.isImage -> "［图片］"
+    m.isNudge -> "拍了拍"
+    m.isSticker -> "［表情］ ${m.text}"
+    else -> m.text
+}
+
 private fun fmtTime(at: Long): String {
     if (at <= 0L) return ""
     val now = System.currentTimeMillis()
-    val sameDay = runCatching {
-        val f = SimpleDateFormat("yyyyMMdd", Locale.CHINA)
-        f.format(Date(now)) == f.format(Date(at))
-    }.getOrDefault(false)
-    if (sameDay) return SimpleDateFormat("HH:mm", Locale.CHINA).format(Date(at))
+    if (sameDay(now, at)) return SimpleDateFormat("HH:mm", Locale.CHINA).format(Date(at))
     return SimpleDateFormat("M月d日 HH:mm", Locale.CHINA).format(Date(at))
 }

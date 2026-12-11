@@ -271,23 +271,58 @@ data class KitchenState(
     val hasPassOverride: Boolean? = null
 )
 
-/** 一条聊天消息。seq 由服务端自增，客户端用它做增量拉取的去重键 */
+/** 引用回复要带的三样：被引那条的 id、谁说的、说了什么（预览已截断） */
+data class ChatReply(
+    val id: String = "",
+    val from: String = "",
+    val preview: String = ""
+)
+
+/**
+ * 一条聊天消息。seq 由服务端自增，客户端用它做增量拉取的去重键。
+ *
+ * 隐私口径：**本机存明文，云端只存密文**。
+ * 上行时 text / reply 一起打进 [enc]（AES-GCM），服务端与平台方都读不懂；
+ * 下行拿到密文后本机解开，落本地文件的是明文，方便搜索和秒开。
+ */
 data class ChatMessage(
     val seq: Long = 0,
     val id: String = UUID.randomUUID().toString().take(10),
     val from: String = "",
+    /** text / image / nudge（拍一拍）/ sticker（表情包） */
     val kind: String = "text",
     val text: String = "",
+    /** 相对路径 /api/photos/xxx.jpg —— 不存完整地址，换服务器后老消息也还能显示 */
     val photo: String? = null,
+    /** 图片文件本身是否也是密文 */
+    val photoEnc: Boolean = false,
     val at: Long = System.currentTimeMillis(),
+    /** 引用回复 */
+    val reply: ChatReply? = null,
+    /** 只在传输中出现：密文。本机存盘时清空 */
+    val enc: String = "",
     /** 本机待发送/发送失败的状态：SENDING / FAILED / 空（已落云端） */
     val state: String = ""
 ) {
     val isImage: Boolean get() = kind == "image"
+    val isNudge: Boolean get() = kind == "nudge"
+    val isSticker: Boolean get() = kind == "sticker"
 
+    /** 本机存盘用：不写 enc，只写解开后的明文 */
     fun toJson(): JSONObject = JSONObject().apply {
         put("seq", seq); put("id", id); put("from", from); put("kind", kind)
         put("text", text); put("photo", photo ?: JSONObject.NULL); put("at", at)
+        if (photoEnc) put("photoEnc", true)
+        reply?.let { r ->
+            put("reply", JSONObject().put("id", r.id).put("from", r.from).put("p", r.preview))
+        }
+    }
+
+    /** 上行用：内容全部换成密文，明文字段一律为空 */
+    fun toWireJson(): JSONObject = JSONObject().apply {
+        put("id", id); put("from", from); put("kind", kind); put("at", at)
+        if (photo != null) { put("photo", photo); put("photoEnc", photoEnc) }
+        if (enc.isNotEmpty()) put("enc", enc)
     }
 
     companion object {
@@ -298,7 +333,16 @@ data class ChatMessage(
             kind = o.optString("kind", "text"),
             text = o.optString("text"),
             photo = if (o.isNull("photo")) null else o.optString("photo"),
-            at = o.optLong("at")
+            photoEnc = o.optBoolean("photoEnc", false),
+            at = o.optLong("at"),
+            reply = o.optJSONObject("reply")?.let {
+                ChatReply(
+                    id = it.optString("id"),
+                    from = it.optString("from"),
+                    preview = it.optString("p")
+                )
+            },
+            enc = o.optString("enc")
         )
     }
 }

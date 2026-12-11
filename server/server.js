@@ -42,6 +42,10 @@ const CHAT_ARCHIVE_DIR = path.join(DATA_DIR, 'chat-archive');
 try { fs.mkdirSync(CHAT_ARCHIVE_DIR, { recursive: true }); } catch (e) { console.error('archivedir', e.message); }
 const CHAT_KEEP = 400;
 const CHAT_TEXT_MAX = 600;          // 单条消息字数上限
+const CHAT_ENC_MAX = 4000;          // 密文长度上限（600 字中文加密后约 2.4KB，留足余量）
+const CHAT_KINDS = ['text', 'image', 'nudge', 'sticker'];
+const CHAT_SALT_MAX = 64;           // 聊天密钥的派生盐（base64），不是秘密
+const CHAT_WRAP_MAX = 400;          // 被口令密钥包起来的聊天密钥
 const CHAT_PHOTO_MAX_BYTES = 400_000; // 聊天图比菜品图小：客户端压到 ~200KB
 const PASS_MAX_LEN = 20;
 // 管理类接口（清库）的令牌：只在环境变量里，不进代码、不进仓库
@@ -101,6 +105,10 @@ function emptyKitchen(code, chefName) {
     cook: {},
     cookRecords: [],
     pass: null,
+    // 聊天加密用：salt 公开，wrap 是「被口令派生的密钥包起来的聊天密钥」，
+    // 服务端存着但读不懂 —— 因此连平台方也看不到聊天内容。
+    chatSalt: '',
+    chatKeyWrap: '',
     events: [],
     rev: 0,
     createdAt: nowMs()
@@ -539,6 +547,27 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { ok: true, rev: k.rev });
     }
 
+    // GET /api/kitchen/:code/chat-key —— 取聊天密钥的盐与被口令包住的密文
+    // 这两个都不是秘密：盐是公开的派生参数，wrap 用口令派生的 KEK 加密，
+    // 服务端（和拿到数据文件的人）既解不开它，也解不开任何一条消息。
+    if (parts[3] === 'chat-key' && parts.length === 4 && req.method === 'GET') {
+      return send(res, 200, { ok: true, salt: k.chatSalt || '', wrap: k.chatKeyWrap || '' });
+    }
+
+    // POST /api/kitchen/:code/chat-key  {salt, wrap}
+    // 首次建房时客户端生成聊天密钥并塞进来；改口令时用新 KEK 重新包一次（历史消息仍可读）
+    if (parts[3] === 'chat-key' && parts.length === 4 && req.method === 'POST') {
+      const body = await readBody(req);
+      const salt = String(body.salt || '').trim();
+      const wrap = String(body.wrap || '').trim();
+      if (!/^[A-Za-z0-9+/=]{8,64}$/.test(salt)) return send(res, 400, { ok: false, error: 'bad_salt' });
+      if (!/^[A-Za-z0-9+/=]{16,400}$/.test(wrap)) return send(res, 400, { ok: false, error: 'bad_wrap' });
+      k.chatSalt = salt;
+      k.chatKeyWrap = wrap;
+      save();
+      return send(res, 200, { ok: true });
+    }
+
     // GET /api/kitchen/:code/chat?after=<seq>&limit=50  —— 增量拉聊天
     if (parts[3] === 'chat' && parts.length === 4 && req.method === 'GET') {
       const c = chatOf(k);
@@ -552,12 +581,14 @@ const server = http.createServer(async (req, res) => {
     if (parts[3] === 'chat' && parts.length === 4 && req.method === 'POST') {
       const body = await readBody(req);
       const m = body.msg || {};
-      const kind = m.kind === 'image' ? 'image' : 'text';
-      const text = String(m.text || '').slice(0, CHAT_TEXT_MAX);
+      const kind = CHAT_KINDS.includes(m.kind) ? m.kind : 'text';
+      // 密文优先：有 enc 就一个字都不留明文，服务端只当搬运工
+      const enc = typeof m.enc === 'string' ? m.enc.trim().slice(0, CHAT_ENC_MAX) : '';
+      const text = enc ? '' : String(m.text || '').slice(0, CHAT_TEXT_MAX);
       const photo = kind === 'image' && typeof m.photo === 'string' && /^\/api\/photos\/[A-Za-z0-9._-]+$/.test(m.photo)
         ? m.photo : null;
       if (kind === 'image' && !photo) return send(res, 400, { ok: false, error: 'bad_photo' });
-      if (kind === 'text' && !text.trim()) return send(res, 400, { ok: false, error: 'empty_text' });
+      if (kind !== 'image' && !enc && !text.trim()) return send(res, 400, { ok: false, error: 'empty_text' });
 
       const c = chatOf(k);
       const msg = {
@@ -565,8 +596,10 @@ const server = http.createServer(async (req, res) => {
         id: String(m.id || ('m' + nowMs().toString(36))).slice(0, 24),
         from: String(m.from || '有人').slice(0, 12),
         kind,
+        enc,
         text,
         photo,
+        photoEnc: kind === 'image' && m.photoEnc === true,
         at: Number(m.at) || nowMs()
       };
       c.items.push(msg);

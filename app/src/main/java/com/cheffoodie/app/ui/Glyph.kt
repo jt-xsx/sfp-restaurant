@@ -20,7 +20,7 @@ import androidx.compose.ui.unit.dp
  * 内联矢量图标：全部用 Canvas 画出，不依赖任何图标库，离线可用。
  * 统一 1.8dp 圆头线条，与暖食系的柔和感一致。
  */
-enum class Glyph { Back, Close, Plus, Minus, Check, Bell, Cart, Pot, List, User, Camera, Pencil, Trash, Clock, Share, Fire, Chevron, Switch, Star, Lock }
+enum class Glyph { Back, Close, Plus, Minus, Check, Bell, Cart, Pot, List, User, Camera, Pencil, Trash, Clock, Share, Fire, Chevron, Switch, Star, Lock, Smile, Quote, Hand }
 
 @Composable
 fun GlyphIcon(
@@ -121,6 +121,51 @@ fun GlyphIcon(
                 strokePath(Path().apply {
                     moveTo(0.22f * s, 0.80f * s)
                     cubicTo(0.22f * s, 0.62f * s, 0.78f * s, 0.62f * s, 0.78f * s, 0.80f * s)
+                })
+            }
+            Glyph.Smile -> {
+                drawCircle(tint, s * 0.34f, Offset(0.5f * s, 0.5f * s), style = Stroke(sw, cap = cap))
+                drawCircle(tint, sw * 0.95f, Offset(0.39f * s, 0.42f * s))
+                drawCircle(tint, sw * 0.95f, Offset(0.61f * s, 0.42f * s))
+                strokePath(Path().apply {
+                    moveTo(0.36f * s, 0.62f * s)
+                    quadraticTo(0.50f * s, 0.74f * s, 0.64f * s, 0.62f * s)
+                })
+            }
+            Glyph.Quote -> {
+                strokePath(Path().apply {
+                    moveTo(0.30f * s, 0.68f * s)
+                    lineTo(0.30f * s, 0.50f * s)
+                    quadraticTo(0.30f * s, 0.36f * s, 0.44f * s, 0.36f * s)
+                })
+                strokePath(Path().apply {
+                    moveTo(0.64f * s, 0.68f * s)
+                    lineTo(0.64f * s, 0.50f * s)
+                    quadraticTo(0.64f * s, 0.36f * s, 0.78f * s, 0.36f * s)
+                })
+                drawCircle(tint, sw * 0.9f, Offset(0.32f * s, 0.72f * s))
+                drawCircle(tint, sw * 0.9f, Offset(0.66f * s, 0.72f * s))
+            }
+            Glyph.Hand -> {
+                strokePath(Path().apply {
+                    moveTo(0.36f * s, 0.72f * s)
+                    lineTo(0.34f * s, 0.46f * s)
+                    quadraticTo(0.34f * s, 0.40f * s, 0.39f * s, 0.40f * s)
+                    quadraticTo(0.44f * s, 0.40f * s, 0.44f * s, 0.46f * s)
+                    lineTo(0.44f * s, 0.34f * s)
+                    quadraticTo(0.44f * s, 0.28f * s, 0.49f * s, 0.28f * s)
+                    quadraticTo(0.54f * s, 0.28f * s, 0.54f * s, 0.34f * s)
+                    lineTo(0.54f * s, 0.32f * s)
+                    quadraticTo(0.54f * s, 0.26f * s, 0.59f * s, 0.26f * s)
+                    quadraticTo(0.64f * s, 0.26f * s, 0.64f * s, 0.32f * s)
+                    lineTo(0.64f * s, 0.40f * s)
+                    quadraticTo(0.64f * s, 0.34f * s, 0.69f * s, 0.34f * s)
+                    quadraticTo(0.74f * s, 0.34f * s, 0.74f * s, 0.40f * s)
+                    lineTo(0.74f * s, 0.62f * s)
+                    quadraticTo(0.74f * s, 0.80f * s, 0.55f * s, 0.80f * s)
+                    lineTo(0.46f * s, 0.80f * s)
+                    quadraticTo(0.36f * s, 0.80f * s, 0.36f * s, 0.72f * s)
+                    close()
                 })
             }
             Glyph.Camera -> {

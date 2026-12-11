@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 状态栏小图标：纯白锅形，系统会按主题染色，所以只画形状不填色 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M4,10h16a1,1 0 0 1 1,1v1a5,5 0 0 1 -4,4.9V18h1.5a1,1 0 0 1 0,2h-11a1,1 0 0 1 0,-2H9v-1.1A5,5 0 0 1 5,12v-1a1,1 0 0 1 1,-1z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M3,8h18a1,1 0 0 1 0,2H3a1,1 0 0 1 0,-2z" />
+</vector>

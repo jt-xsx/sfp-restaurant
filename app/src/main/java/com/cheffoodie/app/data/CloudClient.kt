@@ -212,21 +212,38 @@ class CloudClient(server: String, private val passKeyProvider: () -> String = { 
     }
 
     suspend fun sendChat(code: String, msg: ChatMessage): ChatMessage? {
-        val res = call("/api/kitchen/$code/chat", "POST", JSONObject().put("msg", msg.toJson()))
+        val res = call("/api/kitchen/$code/chat", "POST", JSONObject().put("msg", msg.toWireJson()))
             ?: return null
         if (!res.optBoolean("ok")) return null
         return res.optJSONObject("msg")?.let { ChatMessage.from(it) }
     }
 
-    /** 上传聊天图片，返回可访问地址 */
+    /** 云端这张图的完整地址。库里只存相对路径，换服务器/换域名都不会把老图弄丢 */
+    fun photoUrl(path: String): String =
+        if (path.startsWith("http") || path.startsWith("/data/")) path else url(path)
+
+    /** 上传聊天图片（已是密文），返回相对路径 */
     suspend fun uploadChatPhoto(code: String, base64: String): String? {
         val res = call("/api/kitchen/$code/chat/photo", "POST", JSONObject().put("data", base64))
             ?: return null
         if (!res.optBoolean("ok")) return null
         val p = res.optString("path")
         if (p.isBlank()) return null
-        return url(p)
+        return p
     }
+
+    /** 聊天密钥的公开参数：盐 + 被口令包住的密钥。两者都不怕被人看到 */
+    data class ChatKeyMeta(val salt: String = "", val wrap: String = "")
+
+    suspend fun fetchChatKey(code: String): ChatKeyMeta? {
+        val res = call("/api/kitchen/$code/chat-key") ?: return null
+        if (!res.optBoolean("ok")) return null
+        return ChatKeyMeta(res.optString("salt"), res.optString("wrap"))
+    }
+
+    suspend fun pushChatKey(code: String, salt: String, wrap: String): Boolean =
+        call("/api/kitchen/$code/chat-key", "POST", JSONObject().put("salt", salt).put("wrap", wrap))
+            ?.optBoolean("ok") == true
 
     suspend fun fetchUsage(code: String): Usage? {
         val res = call("/api/kitchen/$code/usage") ?: return null

@@ -153,6 +153,28 @@ class LocalStore(private val ctx: Context) {
     }
 
     /**
+     * 待发图片先落盘一份。
+     *
+     * 只放内存里的话，进程被系统杀掉（后台待久了很常见）重试就找不到字节，
+     * 点一下重试只是原地再失败一次 —— 在用户眼里就是「点了没反应」。
+     */
+    fun savePendingPhoto(id: String, bytes: ByteArray) {
+        runCatching {
+            val dir = File(ctx.filesDir, "pending_chat").apply { mkdirs() }
+            File(dir, id + ".jpg").writeBytes(bytes)
+        }
+    }
+
+    fun pendingPhoto(id: String): ByteArray? = runCatching {
+        val f = File(File(ctx.filesDir, "pending_chat"), id + ".jpg")
+        if (f.isFile && f.length() > 0) f.readBytes() else null
+    }.getOrNull()
+
+    fun deletePendingPhoto(id: String) {
+        runCatching { File(File(ctx.filesDir, "pending_chat"), id + ".jpg").delete() }
+    }
+
+    /**
      * 上传前压缩：长边不超过 [maxSide]，JPEG [quality]。
      * 原图动辄几 MB，直接传会卡住上传也更费流量。
      */
@@ -180,6 +202,79 @@ class LocalStore(private val ctx: Context) {
         prefs.edit().clear().apply()
         File(ctx.filesDir, "dish_photos").deleteRecursively()
         File(ctx.filesDir, "chat").deleteRecursively()
+    }
+
+    // ---------- 聊天的几个开关与游标 ----------
+
+    /** 输入框上方的快捷招呼语：嫌占地方的人可以收起来 */
+    var chatQuick: Boolean
+        get() = prefs.getBoolean("chat_quick", true)
+        set(v) = prefs.edit().putBoolean("chat_quick", v).apply()
+
+    /** 后台消息通知：需要常驻一条安静的通知，由前台服务盯着聊天 */
+    var chatNotify: Boolean
+        get() = prefs.getBoolean("chat_notify", true)
+        set(v) = prefs.edit().putBoolean("chat_notify", v).apply()
+
+    /** 已经看到哪一条了。按房间分别记，换厨房不会把未读算歪 */
+    fun chatSeenSeq(code: String): Long =
+        prefs.getLong("chat_seen_" + code.uppercase(), 0L)
+
+    fun saveChatSeen(code: String, seq: Long) {
+        prefs.edit().putLong("chat_seen_" + code.uppercase(), seq).apply()
+    }
+
+    /** 后台通知推到哪一条了。和「已读」分开记，否则推完就等于已读，红点永远不亮 */
+    fun chatNotifySeq(code: String): Long =
+        prefs.getLong("chat_notify_" + code.uppercase(), 0L)
+
+    fun saveChatNotifySeq(code: String, seq: Long) {
+        prefs.edit().putLong("chat_notify_" + code.uppercase(), seq).apply()
+    }
+
+    /**
+     * 本机在这间厨房里用过的所有昵称。
+     *
+     * 未读数和通知都得靠「这条是不是我自己发的」来筛。只拿当前昵称比会漏：
+     * 改过名之后，自己早先发的那几条 from 还是旧名，会被当成对方的，红点凭空多一条。
+     */
+    fun ownNames(code: String): Set<String> =
+        prefs.getStringSet("chat_own_" + code.uppercase(), emptySet())?.toSet().orEmpty()
+
+    fun addOwnName(code: String, name: String) {
+        val n = name.trim()
+        if (code.isBlank() || n.isEmpty()) return
+        val key = "chat_own_" + code.uppercase()
+        val now = prefs.getStringSet(key, emptySet())?.toMutableSet() ?: mutableSetOf()
+        if (now.add(n)) prefs.edit().putStringSet(key, now).apply()
+    }
+
+    // ---------- 聊天密钥（每人一份，Keystore 加密后存） ----------
+    // 聊天密钥是随机数，不是口令本身。它被口令派生的 KEK 包着放在云端，
+    // 本机这份用 Keystore 再包一层，省掉每次启动都跑一遍 PBKDF2。
+
+    fun saveChatKey(code: String, key: ByteArray, saltB64: String) {
+        val enc = runCatching { KeystoreBox.encrypt(key) }.getOrNull() ?: return
+        prefs.edit()
+            .putString("chat_key_" + code.uppercase(), android.util.Base64.encodeToString(enc, android.util.Base64.NO_WRAP))
+            .putString("chat_salt_" + code.uppercase(), saltB64)
+            .apply()
+    }
+
+    fun loadChatKey(code: String): Pair<ByteArray, String>? {
+        val raw = prefs.getString("chat_key_" + code.uppercase(), null) ?: return null
+        val salt = prefs.getString("chat_salt_" + code.uppercase(), "") ?: return null
+        val key = runCatching {
+            KeystoreBox.decrypt(android.util.Base64.decode(raw, android.util.Base64.NO_WRAP))
+        }.getOrNull() ?: return null
+        return key to salt
+    }
+
+    fun clearChatKey(code: String) {
+        prefs.edit()
+            .remove("chat_key_" + code.uppercase())
+            .remove("chat_salt_" + code.uppercase())
+            .apply()
     }
 
     // ---------- 聊天：本机留全量 ----------
