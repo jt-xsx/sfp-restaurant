@@ -240,6 +240,8 @@ function emptyKitchen(code, chefName) {
     chat: emptyChat(),
     cook: {},
     cookRecords: [],
+    // 小游戏成绩：{ 游戏 id: [{name, score, level, at}] }，同一个人只留一条最好的
+    arcade: {},
     pass: null,
     // 聊天加密用：salt 公开，wrap 是「被口令派生的密钥包起来的聊天密钥」，
     // 服务端存着但读不懂 —— 因此连平台方也看不到聊天内容。
@@ -258,6 +260,15 @@ function emptyPantry() {
 function pantryOf(k) {
   if (!k.pantry || !Array.isArray(k.pantry.items)) k.pantry = emptyPantry();
   return k.pantry;
+}
+
+/**
+ * 小游戏成绩榜。老厨房没有这个字段，读时补空壳。
+ * 结构：{ merge: [{ name, score, level, at }], ... }，每个名字只留一条纪录。
+ */
+function arcadeOf(k) {
+  if (!k.arcade || typeof k.arcade !== 'object' || Array.isArray(k.arcade)) k.arcade = {};
+  return k.arcade;
 }
 
 const STOCKS = ['ENOUGH', 'LOW', 'OUT'];
@@ -697,6 +708,8 @@ const server = http.createServer(async (req, res) => {
         dishes: k.dishes,
         orders: k.orders,
         pantry: pantryOf(k),
+        // 小游戏成绩一起带回来：每 2 秒的轮询本来就是全量小数据，多这点可以忽略
+        arcade: arcadeOf(k),
         // 只回消息序号，不回内容：聊天走独立接口，避免 2 秒轮询把聊天记录反复刷下来
         chatSeq: chatOf(k).seq,
         cook: activeCook(k),
@@ -1004,6 +1017,39 @@ const server = http.createServer(async (req, res) => {
         return send(res, 400, { ok: false, error: 'bad_action' });
       }
       return send(res, 200, { ok: true, rev: k.rev });
+    }
+
+    // POST /api/kitchen/:code/arcade  {game, name, score, level}
+    // 小游戏成绩上报：同一个人只保留最好的一条，榜单按分数排，最多 20 条
+    if (parts[3] === 'arcade' && parts.length === 4 && req.method === 'POST') {
+      const body = await readBody(req);
+      const game = String(body.game || '').replace(/[^a-z0-9_]/gi, '').slice(0, 12);
+      if (!game) return send(res, 400, { ok: false, error: 'bad_game' });
+      const name = String(body.name || '').trim().slice(0, 12) || '无名';
+      const score = Math.max(0, Math.min(999999, Math.floor(Number(body.score) || 0)));
+      const level = Math.max(0, Math.min(999, Math.floor(Number(body.level) || 0)));
+
+      const arcade = arcadeOf(k);
+      const board = Array.isArray(arcade[game]) ? arcade[game] : [];
+      const idx = board.findIndex((e) => e && e.name === name);
+      if (idx >= 0) {
+        const cur = board[idx];
+        // 只往好的方向改：分数或关卡更高才覆盖，避免手滑把纪录刷低
+        if (score > cur.score || level > cur.level) {
+          board[idx] = {
+            name,
+            score: Math.max(score, Number(cur.score) || 0),
+            level: Math.max(level, Number(cur.level) || 0),
+            at: nowMs()
+          };
+        }
+      } else {
+        board.push({ name, score, level, at: nowMs() });
+      }
+      board.sort((a, b) => (b.score - a.score) || (b.level - a.level));
+      arcade[game] = board.slice(0, 20);
+      save();
+      return send(res, 200, { ok: true, arcade });
     }
 
     // POST /api/kitchen/:code/pantry  {pantry}  —— 厨师更新今天的食材

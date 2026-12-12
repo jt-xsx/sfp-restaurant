@@ -39,7 +39,7 @@ object GithubRelease {
     }
 
     /**
-     * @param repo 形如 jt-xsx/sfp-restaurant
+     * @param repo 形如 dream-xsx/sfp-restaurant
      * @param tag  v1.2.0
      * @param apk  已经读进内存的安装包（10MB 量级，手机上没问题）
      */

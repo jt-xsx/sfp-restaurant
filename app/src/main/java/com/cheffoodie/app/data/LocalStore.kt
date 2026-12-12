@@ -60,7 +60,7 @@ class LocalStore(private val ctx: Context) {
 
     /**
      * 小游戏最高分：{游戏 id: 分数}。
-     * 只存本机，不上云 —— 消遣而已，没必要为它同步、也没必要让对方看到你在偷玩。
+     * 一直是本地即写即记，云端那份是「另外再报一次」——断网也能照常玩。
      */
     fun loadArcade(): Map<String, Int> = runCatching {
         val raw = prefs.getString("arcade_best", null)
@@ -74,6 +74,21 @@ class LocalStore(private val ctx: Context) {
         val o = JSONObject()
         best.forEach { (k, v) -> o.put(k, v) }
         prefs.edit().putString("arcade_best", o.toString()).apply()
+    }
+
+    /** 小游戏最高的「到达关卡」：{游戏 id: 关卡} */
+    fun loadArcadeLevel(): Map<String, Int> = runCatching {
+        val raw = prefs.getString("arcade_level", null)
+        if (raw.isNullOrBlank()) emptyMap() else {
+            val o = JSONObject(raw)
+            o.keys().asSequence().associateWith { o.optInt(it) }
+        }
+    }.getOrDefault(emptyMap())
+
+    fun saveArcadeLevel(levels: Map<String, Int>) {
+        val o = JSONObject()
+        levels.forEach { (k, v) -> o.put(k, v) }
+        prefs.edit().putString("arcade_level", o.toString()).apply()
     }
 
     // ---------- GitHub 发布凭据 ----------

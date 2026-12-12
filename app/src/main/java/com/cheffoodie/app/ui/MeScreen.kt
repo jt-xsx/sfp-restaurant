@@ -192,20 +192,20 @@ fun MeScreen(vm: AppViewModel) {
                                 .background(g.accent.copy(alpha = 0.14f)),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(g.mark, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = g.accent)
+                            GameArt(Modifier.size(20.dp)) { u -> gameMarkArt(u, g.id) }
                         }
                     }
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
-                        "灶台边的消遣",
+                        "小游戏",
                         fontSize = 14.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Tokens.Ink
                     )
                     Text(
-                        "四款小游戏 · 不用网络 · 成绩记在本机",
+                        "厨房榜 · 四款",
                         fontSize = 11.sp,
                         color = Tokens.InkFaint
                     )
@@ -845,7 +845,7 @@ private fun ReleaseCard(
             Spacer(Modifier.height(10.dp))
         }
 
-        AppField(repo, onRepo, "仓库名，如 jt-xsx/sfp-restaurant", textSize = 13)
+        AppField(repo, onRepo, "仓库名，如 dream-xsx/sfp-restaurant", textSize = 13)
         Spacer(Modifier.height(8.dp))
         AppField(token, onToken, if (vm.hasGithubToken) "令牌已保存，要换再填" else "细粒度 PAT（只给 Contents 读写）", textSize = 13)
         Spacer(Modifier.height(8.dp))

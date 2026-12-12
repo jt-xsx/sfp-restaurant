@@ -1,7 +1,11 @@
 package com.cheffoodie.app.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,7 +18,11 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -23,11 +31,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -38,73 +48,132 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.random.Random
 
-private const val GARLIC = 1
-private const val PEPPER = 2
-private const val MOLE_TOTAL_MS = 60_000
+private const val H_GARLIC = 1
+private const val H_GOLD = 2
+private const val H_PEPPER = 3
+private const val H_PEEK = 4
+
+/** 洞里的东西：kind + token（token 变了就重放一次冒头动画） */
+private data class Hole(val kind: Int, val token: Int)
+
+enum class GamePhase { INTRO, PLAY, CLEAR, OVER }
+
+/** 每关时长与目标：第四关起明显收紧，第七关放水 */
+private fun moleConfig(level: Int): Triple<Int, Int, Float> {
+    val t = tuneOf(level)
+    val ms = (30_000 * t.margin).toInt().coerceAtLeast(20_000)
+    val goal = 22 + t.tier * 10
+    val rate = (0.12f + t.tier * 0.028f).coerceAtMost(0.34f)
+    return Triple(ms, goal, rate)
+}
 
 @Composable
-fun TapGarlicScreen(game: ArcadeGame, best: Int, onScore: (Int) -> Boolean, onBack: () -> Unit) {
-    var running by remember { mutableStateOf(false) }
-    var over by remember { mutableStateOf(false) }
-    var isNew by remember { mutableStateOf(false) }
+fun TapGarlicScreen(
+    game: ArcadeGame,
+    best: Int,
+    bestLevel: Int,
+    onRunOver: (Int, Int) -> Boolean,
+    onBack: () -> Unit
+) {
+    var phase by remember { mutableStateOf(GamePhase.INTRO) }
+    var level by remember { mutableIntStateOf(1) }
     var score by remember { mutableIntStateOf(0) }
+    var levelScore by remember { mutableIntStateOf(0) }
     var combo by remember { mutableIntStateOf(0) }
+    var maxCombo by remember { mutableIntStateOf(0) }
     var garlicHit by remember { mutableIntStateOf(0) }
     var pepperHit by remember { mutableIntStateOf(0) }
-    var leftMs by remember { mutableIntStateOf(MOLE_TOTAL_MS) }
-    var holes by remember { mutableStateOf(List(9) { 0 }) }
-    var stamps by remember { mutableStateOf(List(9) { 0 }) }
-    var round by remember { mutableIntStateOf(0) }
+    var goldHit by remember { mutableIntStateOf(0) }
+    var leftMs by remember { mutableIntStateOf(30_000) }
+    var holes by remember { mutableStateOf(List(9) { Hole(0, 0) }) }
+    var stampAt by remember { mutableStateOf(List(9) { 0 }) }
+    var stampText by remember { mutableStateOf(List(9) { "" }) }
+    var runId by remember { mutableIntStateOf(0) }
+    var isNew by remember { mutableStateOf(false) }
+    var clearGain by remember { mutableStateOf("") }
 
     val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val tune = tuneOf(level)
+    val cfg = moleConfig(level)
 
-    fun reset() {
-        running = true; over = false; isNew = false
-        score = 0; combo = 0; garlicHit = 0; pepperHit = 0
-        leftMs = MOLE_TOTAL_MS
-        holes = List(9) { 0 }
-        stamps = List(9) { 0 }
-        round += 1
+    fun startRun() {
+        level = 1; score = 0; levelScore = 0; combo = 0; maxCombo = 0
+        garlicHit = 0; pepperHit = 0; goldHit = 0
+        isNew = false
+        leftMs = moleConfig(1).first
+        holes = List(9) { Hole(0, 0) }
+        stampAt = List(9) { 0 }
+        runId += 1
+        phase = GamePhase.PLAY
     }
 
-    fun endRound() {
-        if (over) return
-        running = false
-        holes = List(9) { 0 }
-        over = true
-        isNew = onScore(score)
+    fun startLevel(lv: Int) {
+        level = lv
+        levelScore = 0
+        leftMs = moleConfig(lv).first
+        holes = List(9) { Hole(0, 0) }
+        runId += 1
+        phase = GamePhase.PLAY
     }
 
-    // 倒计时：每 100ms 掉一格，归零收摊
-    LaunchedEffect(round) {
-        if (round == 0) return@LaunchedEffect
-        while (leftMs > 0 && running) {
+    fun finish() {
+        if (phase == GamePhase.OVER) return
+        phase = GamePhase.OVER
+        holes = List(9) { Hole(0, 0) }
+        isNew = onRunOver(score, level)
+    }
+
+    fun passLevel() {
+        if (phase != GamePhase.PLAY) return
+        phase = GamePhase.CLEAR
+        clearGain = "本关 ${levelScore} 分"
+        holes = List(9) { Hole(0, 0) }
+    }
+
+    // 倒计时
+    LaunchedEffect(phase, level, runId) {
+        if (phase != GamePhase.PLAY) return@LaunchedEffect
+        while (leftMs > 0 && phase == GamePhase.PLAY) {
             delay(100)
             leftMs = (leftMs - 100).coerceAtLeast(0)
         }
-        if (leftMs <= 0) endRound()
+        if (phase == GamePhase.PLAY && leftMs <= 0) {
+            if (levelScore >= moleConfig(level).second) passLevel() else finish()
+        }
     }
 
-    // 出蒜：越到后面停留越短、间隔越密
-    LaunchedEffect(round) {
-        if (round == 0) return@LaunchedEffect
-        while (running) {
-            val progress = ((MOLE_TOTAL_MS - leftMs).toFloat() / MOLE_TOTAL_MS).coerceIn(0f, 1f)
-            val stay = (900 - 480 * progress).toLong()
-            val gap = (560 - 300 * progress).toLong()
+    // 冒头
+    LaunchedEffect(phase, level, runId) {
+        if (phase != GamePhase.PLAY) return@LaunchedEffect
+        val t = tuneOf(level)
+        while (phase == GamePhase.PLAY) {
+            val stay = (830f / t.speed).toLong().coerceAtLeast(300L)
+            val gap = (540f / (t.speed * t.density)).toLong().coerceAtLeast(180L)
             delay(gap)
-            if (!running) break
-            val free = holes.indices.filter { holes[it] == 0 }
-            if (free.isNotEmpty()) {
-                val i = free[Random.nextInt(free.size)]
-                val token = (stamps[i]) + 1
-                val kind = if (Random.nextInt(100) < 16) PEPPER else GARLIC
-                stamps = stamps.toMutableList().also { it[i] = token }
-                holes = holes.toMutableList().also { it[i] = kind }
+            if (phase != GamePhase.PLAY) break
+
+            val free = holes.indices.filter { holes[it].kind == 0 }
+            if (free.isEmpty()) continue
+            val count = if (t.tier >= 3 && Random.nextFloat() < 0.22f && free.size >= 2) 2 else 1
+            val picks = free.shuffled().take(count)
+            picks.forEach { i ->
+                val pepperRate = moleConfig(level).third
+                val peekRate = if (t.tier >= 1) (0.03f + (t.tier - 1) * 0.04f).coerceAtMost(0.18f) else 0f
+                val roll = Random.nextFloat()
+                val kind = when {
+                    roll < pepperRate -> H_PEPPER
+                    roll < pepperRate + peekRate -> H_PEEK
+                    roll < pepperRate + peekRate + 0.05f -> H_GOLD
+                    else -> H_GARLIC
+                }
+                val token = holes[i].token + 1
+                holes = holes.toMutableList().also { it[i] = Hole(kind, token) }
                 launch {
-                    delay(stay)
-                    if (stamps[i] == token) {
-                        holes = holes.toMutableList().also { it[i] = 0 }
+                    // 假动作只露一小下就缩回去，来不及点
+                    delay(if (kind == H_PEEK) (stay * 0.45f).toLong() else stay)
+                    if (holes[i].token == token) {
+                        holes = holes.toMutableList().also { it[i] = Hole(0, token) }
                     }
                 }
             }
@@ -112,91 +181,145 @@ fun TapGarlicScreen(game: ArcadeGame, best: Int, onScore: (Int) -> Boolean, onBa
     }
 
     fun tap(i: Int) {
-        if (!running) return
-        val kind = holes[i]
-        if (kind == 0) { combo = 0; return }
-        holes = holes.toMutableList().also { it[i] = 0 }
-        when (kind) {
-            GARLIC -> {
+        if (phase != GamePhase.PLAY) return
+        val h = holes[i]
+        if (h.kind == 0) return
+        holes = holes.toMutableList().also { it[i] = Hole(0, h.token) }
+        val stampToken = stampAt[i] + 1
+        when (h.kind) {
+            H_GARLIC -> {
                 garlicHit += 1
                 combo += 1
-                score += 1 + if (combo % 5 == 0) 2 else 0
+                val add = 1 + if (combo % 5 == 0) 2 else 0
+                score += add
+                levelScore += add
+                stampText = stampText.toMutableList().also { it[i] = "+$add" }
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             }
-            PEPPER -> {
+            H_GOLD -> {
+                goldHit += 1
+                combo += 1
+                score += 6
+                levelScore += 6
+                stampText = stampText.toMutableList().also { it[i] = "+6" }
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            }
+            H_PEPPER -> {
                 pepperHit += 1
                 combo = 0
                 score = (score - 3).coerceAtLeast(0)
+                levelScore = (levelScore - 3).coerceAtLeast(0)
+                stampText = stampText.toMutableList().also { it[i] = "-3" }
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             }
+            H_PEEK -> {
+                // 假动作：缩回去的那一下才算数，点到了白点，断连击不扣分
+                combo = 0
+                stampText = stampText.toMutableList().also { it[i] = "空" }
+            }
         }
+        stampAt = stampAt.toMutableList().also { it[i] = stampToken }
+        // 浮字自己散掉：不清理的话会一直贴在那儿
+        scope.launch {
+            delay(460)
+            if (stampAt[i] == stampToken) {
+                stampText = stampText.toMutableList().also { it[i] = "" }
+            }
+        }
+        if (combo > maxCombo) maxCombo = combo
+        if (levelScore >= moleConfig(level).second) passLevel()
     }
 
     GameScaffold(
         game = game,
         best = best,
         onBack = onBack,
+        level = if (phase == GamePhase.INTRO) 1 else level,
         hud = {
-            GameChip("分数", "$score", accent = game.accent)
-            GameChip("剩余", "${(leftMs + 999) / 1000}s", alert = leftMs <= 10_000)
-            GameChip("连击", "x$combo", accent = if (combo >= 5) Tokens.Green else Tokens.Ink)
-        },
-        overlay = if (over) {
-            {
-                GameOverCard(
-                    game = game,
-                    title = "收摊了",
-                    score = score,
-                    best = best,
-                    isNew = isNew,
-                    note = "拍中 $garlicHit 颗蒜，误碰 $pepperHit 次辣椒。",
-                    onRetry = { reset() },
-                    onExit = onBack
+            GameChip("第 $level 关", "$levelScore/${cfg.second}", accent = game.accent)
+            GameChip("分数", "$score")
+            GameChip("剩余", "${(leftMs + 999) / 1000}s", alert = leftMs <= 8_000)
+            Spacer(Modifier.weight(1f))
+            if (combo >= 3) {
+                Text(
+                    "x$combo",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Black,
+                    color = Tokens.Green
                 )
             }
-        } else null
-    ) {
-        if (running || over) {
-            MoleBoard(holes = holes, accent = game.accent, modifier = Modifier.weight(1f)) { tap(it) }
-        }
-
-        if (!running && !over) {
-            Spacer(Modifier.height(8.dp))
-            GameIntro(
-                game = game,
-                lines = listOf(
-                    "六十秒，蒜头随机从九个洞里冒出来",
-                    "看见蒜就点，连击每满 5 次多给 2 分",
-                    "红辣椒别碰，碰一次扣 3 分还断连击"
-                ),
-                tip = "后面出得越来越快、停留越来越短。手指别一直按着，点一下就抬。",
-                onStart = { reset() }
-            )
-        } else {
-            Spacer(Modifier.height(12.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                SecondaryButton(
-                    text = "这局不玩了",
-                    modifier = Modifier.fillMaxWidth(),
-                    tone = game.accent,
-                    height = 44.dp
-                ) { endRound() }
+        },
+        overlay = when (phase) {
+            GamePhase.CLEAR -> {
+                {
+                    LevelClearCard(level = level, gained = clearGain, accent = game.accent) {
+                        startLevel(level + 1)
+                    }
+                }
             }
-            Spacer(Modifier.height(18.dp))
+            GamePhase.OVER -> {
+                {
+                    RunOverCard(
+                        game = game,
+                        title = if (level <= 1) "没拍够" else "到这儿了",
+                        score = score,
+                        level = level,
+                        bestScore = best,
+                        bestLevel = bestLevel,
+                        isNew = isNew,
+                        note = "拍中 $garlicHit 颗蒜" +
+                            (if (goldHit > 0) "、$goldHit 颗金蒜" else "") +
+                            (if (pepperHit > 0) "，误碰 $pepperHit 次辣椒" else "") +
+                            "，最长连击 $maxCombo。",
+                        onRetry = { startRun() },
+                        onExit = onBack
+                    )
+                }
+            }
+            else -> null
+        }
+    ) {
+        if (phase == GamePhase.PLAY || phase == GamePhase.CLEAR) {
+            MoleBoard(
+                holes = holes,
+                stampAt = stampAt,
+                stampText = stampText,
+                accent = game.accent,
+                modifier = Modifier.weight(1f)
+            ) { tap(it) }
+        }
+        if (phase == GamePhase.INTRO) {
+            LevelBanner(
+                level = 1,
+                goal = "${moleConfig(1).first / 1000} 秒内拍到 ${moleConfig(1).second} 分",
+                accent = game.accent,
+                startLabel = "开拍",
+                onStart = { startRun() }
+            )
         }
     }
 }
 
 @Composable
-private fun MoleBoard(holes: List<Int>, accent: Color, modifier: Modifier = Modifier, onTap: (Int) -> Unit) {
-    Box(modifier.fillMaxWidth().padding(top = 6.dp), contentAlignment = Alignment.Center) {
+private fun MoleBoard(
+    holes: List<Hole>,
+    stampAt: List<Int>,
+    stampText: List<String>,
+    accent: Color,
+    modifier: Modifier = Modifier,
+    onTap: (Int) -> Unit
+) {
+    Box(modifier.fillMaxWidth().padding(top = 4.dp), contentAlignment = Alignment.Center) {
         Column(
             Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
                 .clip(RoundedCornerShape(Tokens.RCard))
-                .background(Tokens.SurfaceWarm)
-                .padding(10.dp),
+                .background(
+                    Brush.verticalGradient(listOf(Color(0xFFF6E4CE), Color(0xFFEFD6B8)))
+                )
+                .border(1.dp, Color(0xFFE0C6A5), RoundedCornerShape(Tokens.RCard))
+                .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             for (r in 0..2) {
@@ -205,11 +328,14 @@ private fun MoleBoard(holes: List<Int>, accent: Color, modifier: Modifier = Modi
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     for (c in 0..2) {
+                        val i = r * 3 + c
                         MoleHole(
-                            kind = holes[r * 3 + c],
+                            hole = holes[i],
+                            stamp = stampAt[i],
+                            stampText = stampText[i],
                             accent = accent,
                             modifier = Modifier.weight(1f)
-                        ) { onTap(r * 3 + c) }
+                        ) { onTap(i) }
                     }
                 }
             }
@@ -218,55 +344,87 @@ private fun MoleBoard(holes: List<Int>, accent: Color, modifier: Modifier = Modi
 }
 
 @Composable
-private fun MoleHole(kind: Int, accent: Color, modifier: Modifier = Modifier, onTap: () -> Unit) {
-    val active = kind != 0
-    val pop by animateFloatAsState(if (active) 1f else 0.86f, tween(110), label = "pop")
-    val bg = when (kind) {
-        GARLIC -> Color.White
-        PEPPER -> Tokens.RedSoft
-        else -> Tokens.SurfaceDeep
-    }
+private fun MoleHole(
+    hole: Hole,
+    stamp: Int,
+    stampText: String,
+    accent: Color,
+    modifier: Modifier = Modifier,
+    onTap: () -> Unit
+) {
+    val active = hole.kind != 0
+    // 假动作只探出小半个身子，位置更靠下，眼睛是闭着的
+    val peek = hole.kind == H_PEEK
+    val rise by animateFloatAsState(if (active) 1f else 0f, tween(if (peek) 70 else 130), label = "rise")
+    val sink = if (peek) 0.34f else 0f
+
     Box(
         modifier
             .fillMaxSize()
-            .clip(RoundedCornerShape(18.dp))
-            .background(bg)
-            .border(
-                if (active) 1.6.dp else 1.dp,
-                when (kind) {
-                    GARLIC -> accent.copy(alpha = 0.45f)
-                    PEPPER -> Tokens.Red.copy(alpha = 0.45f)
-                    else -> Tokens.Line
-                },
-                RoundedCornerShape(18.dp)
-            )
+            .clip(RoundedCornerShape(20.dp))
+            .background(Color(0xFFE9D2B4).copy(alpha = 0.55f))
             .clickable { onTap() },
         contentAlignment = Alignment.Center
     ) {
+        // 洞
+        Box(
+            Modifier
+                .fillMaxSize()
+                .padding(horizontal = 9.dp, vertical = 12.dp)
+                .clip(RoundedCornerShape(50))
+                .background(
+                    Brush.verticalGradient(listOf(Color(0xFFCBAE8C), Color(0xFFB69470)))
+                )
+        )
+        // 冒出来的东西
         if (active) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.scale(pop)
-            ) {
-                Text(
-                    if (kind == GARLIC) "蒜" else "辣",
-                    fontSize = 26.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = if (kind == GARLIC) accent else Tokens.Red
-                )
-                Text(
-                    if (kind == GARLIC) "+1" else "-3",
-                    fontSize = 10.sp,
-                    color = if (kind == GARLIC) Tokens.InkFaint else Tokens.Red
-                )
-            }
-        } else {
             Box(
                 Modifier
                     .fillMaxSize()
-                    .padding(22.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(Tokens.SurfaceWarm)
+                    .padding(6.dp)
+                    .offset(y = (28 * (1f - rise) + sink * 22).dp)
+                    .scale(if (peek) 0.62f else rise)
+            ) {
+                when (hole.kind) {
+                    H_GARLIC -> GameArt(Modifier.fillMaxSize(), zoom = 1.18f) { u -> garlicArt(u, Face.CALM) }
+                    H_GOLD -> {
+                        GameArt(Modifier.fillMaxSize(), zoom = 1.18f) { u ->
+                            drawCircle(Color(0x40FFD34D), 42f * u, center = androidx.compose.ui.geometry.Offset(50f * u, 52f * u))
+                            starArt(u, Color(0x33F5C542), r = 30f, cy = 30f)
+                            garlicArt(u, Face.HAPPY)
+                        }
+                    }
+                    H_PEPPER -> GameArt(Modifier.fillMaxSize(), zoom = 1.18f) { u -> chiliArt(u, Face.ANGRY) }
+                    else -> GameArt(Modifier.fillMaxSize(), zoom = 1.02f) { u -> garlicArt(u, Face.SLEEP) }
+                }
+            }
+        }
+        // 点中后的浮字
+        AnimatedVisibility(
+            visible = stamp > 0,
+            enter = fadeIn(tween(60)) + scaleIn(tween(90), initialScale = 0.6f),
+            exit = fadeOut(tween(320)),
+            modifier = Modifier.align(Alignment.Center)
+        ) {
+            Text(
+                stampText,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Black,
+                color = when {
+                    stampText.startsWith("+") -> Tokens.Green
+                    stampText.startsWith("-") -> Tokens.Red
+                    else -> Tokens.InkFaint
+                }
+            )
+        }
+        if (hole.kind == H_PEPPER) {
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(Tokens.Red)
             )
         }
     }

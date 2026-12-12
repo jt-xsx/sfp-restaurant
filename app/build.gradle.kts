@@ -33,8 +33,8 @@ android {
         applicationId = "com.cheffoodie.app"
         minSdk = 24
         targetSdk = 36
-        versionCode = 13
-        versionName = "1.6.2"
+        versionCode = 14
+        versionName = "1.7.0"
 
         // 自己的云端厨房地址（含分享码），留空则安装后在设置里手填
         buildConfigField("String", "DEFAULT_SERVER", kotlinString(cloudServer))

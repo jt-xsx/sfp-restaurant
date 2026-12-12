@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.cheffoodie.app.data.AppEvent
+import com.cheffoodie.app.data.ArcadeScore
 import com.cheffoodie.app.data.CartLine
 import com.cheffoodie.app.data.ChatCrypto
 import com.cheffoodie.app.data.ChatMessage
@@ -210,18 +211,59 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         store.cookGame = on
     }
 
-    // —— 灶台小游戏：只在本机玩，成绩也只存本机 ——
+    // —— 灶台小游戏：本机先记，云端那份是「另外再报一次」 ——
     var arcadeBest by mutableStateOf(store.loadArcade())
         private set
 
+    var arcadeBestLevel by mutableStateOf(store.loadArcadeLevel())
+        private set
+
+    /** 厨房里的成绩榜：游戏 id → 每人的最好成绩。断网时是空的，只用本机纪录 */
+    var arcadeBoard by mutableStateOf<Map<String, List<ArcadeScore>>>(emptyMap())
+        private set
+
     fun bestOf(gameId: String): Int = arcadeBest[gameId] ?: 0
+    fun bestLevelOf(gameId: String): Int = arcadeBestLevel[gameId] ?: 0
 
     /** 交一局成绩；返回是否刷新了自己的纪录 */
-    fun submitArcade(gameId: String, score: Int): Boolean {
-        if (score <= (arcadeBest[gameId] ?: 0)) return false
-        arcadeBest = arcadeBest + (gameId to score)
-        store.saveArcade(arcadeBest)
-        return true
+    fun submitArcade(gameId: String, score: Int, level: Int): Boolean {
+        var isNewRecord = false
+        // 0 分不值得占榜：一局都没接到单就别往厨房榜上写名字
+        if (score <= 0) return false
+        if (score > (arcadeBest[gameId] ?: 0)) {
+            arcadeBest = arcadeBest + (gameId to score)
+            store.saveArcade(arcadeBest)
+            isNewRecord = true
+        }
+        if (level > (arcadeBestLevel[gameId] ?: 0)) {
+            arcadeBestLevel = arcadeBestLevel + (gameId to level)
+            store.saveArcadeLevel(arcadeBestLevel)
+        }
+        // 报的是「本机最好那一次」，不是这一局——否则中途一局打崩会把榜上的分刷低
+        val c = cloud
+        val code = kitchen.code
+        if (c != null && code.isNotBlank()) {
+            val name = myName
+            val bestScore = arcadeBest[gameId] ?: score
+            val bestLevel = arcadeBestLevel[gameId] ?: level
+            viewModelScope.launch {
+                val ok = runCatching { c.pushArcade(code, gameId, name, bestScore, bestLevel) }
+                    .getOrDefault(false)
+                if (ok) refreshArcade()
+            }
+        }
+        return isNewRecord
+    }
+
+    /** 强制拉一次榜单：开局、进大厅时用，平时跟着 2 秒轮询一起更新 */
+    fun refreshArcade() {
+        val c = cloud ?: return
+        val code = kitchen.code
+        if (code.isBlank()) return
+        viewModelScope.launch {
+            val st = runCatching { c.pullDetailed(code, 0) }.getOrNull()?.second ?: return@launch
+            if (st.arcade.isNotEmpty() || arcadeBoard.isNotEmpty()) arcadeBoard = st.arcade
+        }
     }
 
     /** 推一步做菜进度，观看端靠它画动画 */
@@ -1659,6 +1701,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             refreshChat()
         }
         cookStates = st.cook
+        // 成绩榜跟着轮询走：谁破了纪录，这边两秒内就能看到
+        if (st.arcade.isNotEmpty()) arcadeBoard = st.arcade
 
         if (notify) {
             st.events.forEach { e ->

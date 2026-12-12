@@ -192,6 +192,7 @@ class CloudClient(server: String, private val passKeyProvider: () -> String = { 
             dishes = (0 until dishesArr.length()).map { Dish.from(dishesArr.getJSONObject(it)) },
             orders = (0 until ordersArr.length()).map { Order.from(ordersArr.getJSONObject(it)) },
             pantry = Pantry.from(res.optJSONObject("pantry")),
+            arcade = ArcadeScore.listFrom(res.optJSONObject("arcade")),
             chatSeq = res.optLong("chatSeq"),
             cook = cook,
             rev = res.optLong("rev"),
@@ -286,6 +287,14 @@ class CloudClient(server: String, private val passKeyProvider: () -> String = { 
     suspend fun pushPantry(code: String, pantry: Pantry): Boolean =
         call("/api/kitchen/$code/pantry", "POST", JSONObject().put("pantry", pantry.toJson()))
             ?.optBoolean("ok") == true
+
+    /** 上报小游戏成绩：服务端只往高了存，返回最新榜单 */
+    suspend fun pushArcade(code: String, game: String, name: String, score: Int, level: Int): Boolean =
+        call(
+            "/api/kitchen/$code/arcade", "POST",
+            JSONObject().put("game", game).put("name", name)
+                .put("score", score).put("level", level)
+        )?.optBoolean("ok") == true
 
     suspend fun pingPantry(code: String, by: String, note: String): Boolean =
         call(

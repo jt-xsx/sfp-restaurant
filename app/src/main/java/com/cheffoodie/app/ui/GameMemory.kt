@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,82 +30,129 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlin.random.Random
 
-/** 六道菜，两两成对 */
-private val MENU_PAIRS = listOf(
-    "肉" to "红烧肉",
-    "虾" to "油焖虾",
-    "蛋" to "蒸蛋",
-    "菜" to "炒青菜",
-    "面" to "阳春面",
-    "汤" to "例汤"
+/** 菜单池：每道菜一个正脸字和配色，牌越多抽得越往后 */
+private data class MenuItem(val face: String, val name: String, val tint: Color)
+
+private val MENU_POOL = listOf(
+    MenuItem("肉", "红烧肉", Color(0xFFC0563C)),
+    MenuItem("虾", "油焖虾", Color(0xFFDD7250)),
+    MenuItem("蛋", "蒸蛋", Color(0xFFC99A3E)),
+    MenuItem("菜", "炒青菜", Color(0xFF5F9C55)),
+    MenuItem("面", "阳春面", Color(0xFFB08A52)),
+    MenuItem("汤", "例汤", Color(0xFF8D7A63)),
+    MenuItem("鱼", "清蒸鱼", Color(0xFF5B8FA8)),
+    MenuItem("豆", "麻婆豆腐", Color(0xFFC0453A)),
+    MenuItem("鸡", "口水鸡", Color(0xFFC98A3C)),
+    MenuItem("瓜", "蒜泥黄瓜", Color(0xFF6FA85E)),
+    MenuItem("饭", "蛋炒饭", Color(0xFFD0A03C)),
+    MenuItem("辣", "辣子鸡", Color(0xFFB33E2E))
 )
 
+/** 第 N 关几对牌、给多长时间 */
+private fun memoryConfig(level: Int): Pair<Int, Int> {
+    val t = tuneOf(level)
+    val pairs = (3 + t.tier).coerceAtMost(9)
+    // 牌越多越吃时间，但每加一对只补 5 秒，净压力还是上升
+    val secs = ((24 + pairs * 5) * t.margin).toInt().coerceAtLeast(24)
+    return pairs to secs
+}
+
 @Composable
-fun MenuMemoryScreen(game: ArcadeGame, best: Int, onScore: (Int) -> Boolean, onBack: () -> Unit) {
-    var deck by remember { mutableStateOf(List(12) { 0 }) }
+fun MenuMemoryScreen(
+    game: ArcadeGame,
+    best: Int,
+    bestLevel: Int,
+    onRunOver: (Int, Int) -> Boolean,
+    onBack: () -> Unit
+) {
+    var phase by remember { mutableStateOf(GamePhase.INTRO) }
+    var level by remember { mutableIntStateOf(1) }
+    var deck by remember { mutableStateOf(listOf<Int>()) }
     var flipped by remember { mutableStateOf(listOf<Int>()) }
     var matched by remember { mutableStateOf(setOf<Int>()) }
     var moves by remember { mutableIntStateOf(0) }
-    var elapsed by remember { mutableIntStateOf(0) }
-    var running by remember { mutableStateOf(false) }
-    var over by remember { mutableStateOf(false) }
+    var score by remember { mutableIntStateOf(0) }
+    var levelScore by remember { mutableIntStateOf(0) }
+    var chain by remember { mutableIntStateOf(0) }
+    var leftMs by remember { mutableIntStateOf(60_000) }
+    var runId by remember { mutableIntStateOf(0) }
     var isNew by remember { mutableStateOf(false) }
-    var round by remember { mutableIntStateOf(0) }
+    var clearGain by remember { mutableStateOf("") }
 
-    fun freshDeck(): List<Int> {
-        val base = (0..5).flatMap { listOf(it, it) }.shuffled(Random(round * 7919L + System.nanoTime()))
-        return base
+    val cfg = memoryConfig(level)
+    val pairs = cfg.first
+
+    fun deal(lv: Int) {
+        val (p, _) = memoryConfig(lv)
+        val picked = MENU_POOL.shuffled(Random(System.nanoTime())).take(p)
+        deck = (picked + picked).mapIndexed { _, item -> MENU_POOL.indexOf(item) }.shuffled(Random(System.nanoTime()))
+        flipped = emptyList()
+        matched = emptySet()
+        moves = 0
+        levelScore = 0
+        chain = 0
+        leftMs = memoryConfig(lv).second * 1000
+        runId += 1
+        phase = GamePhase.PLAY
     }
 
-    fun reset() {
-        deck = freshDeck()
-        flipped = emptyList(); matched = emptySet(); moves = 0; elapsed = 0
-        over = false; isNew = false; running = true
-        round += 1
+    fun startRun() {
+        level = 1
+        score = 0
+        isNew = false
+        deal(1)
     }
 
     fun finish() {
-        running = false
-        over = true
-        val s = memoryScore(moves, elapsed)
-        isNew = onScore(s)
+        if (phase == GamePhase.OVER) return
+        phase = GamePhase.OVER
+        isNew = onRunOver(score, level)
     }
 
     // 计时
-    LaunchedEffect(round) {
-        if (round == 0) return@LaunchedEffect
-        while (running) {
-            delay(1000)
-            if (running) elapsed += 1
+    LaunchedEffect(runId) {
+        while (phase == GamePhase.PLAY && leftMs > 0) {
+            delay(100)
+            leftMs = (leftMs - 100).coerceAtLeast(0)
         }
+        if (phase == GamePhase.PLAY && leftMs <= 0) finish()
     }
 
     // 翻满两张就判一次
-    LaunchedEffect(flipped) {
+    LaunchedEffect(flipped, deck) {
         if (flipped.size == 2) {
+            delay(120)
             moves += 1
             val a = flipped[0]
             val b = flipped[1]
             if (deck.getOrNull(a) == deck.getOrNull(b)) {
                 matched = matched + a + b
+                chain += 1
+                val add = 8 + chain * 2
+                score += add
+                levelScore += add
                 flipped = emptyList()
-                if (matched.size == 12) finish()
+                if (matched.size == deck.size) {
+                    clearGain = "本关 ${levelScore} 分 · ${memoryConfig(level).first} 对全收"
+                    phase = GamePhase.CLEAR
+                }
             } else {
-                // 留够时间看清两个菜名，640ms 对中文菜名太赶了
-                delay(900)
+                delay(700)
+                chain = 0
                 flipped = emptyList()
             }
         }
     }
 
     fun tapCard(i: Int) {
-        if (!running || over) return
+        if (phase != GamePhase.PLAY) return
         if (i in matched || i in flipped || flipped.size >= 2) return
         flipped = flipped + i
     }
@@ -113,67 +161,84 @@ fun MenuMemoryScreen(game: ArcadeGame, best: Int, onScore: (Int) -> Boolean, onB
         game = game,
         best = best,
         onBack = onBack,
+        level = level,
         hud = {
-            GameChip("步数", "$moves", accent = game.accent)
-            GameChip("用时", "${elapsed}s")
-            GameChip("配上", "${matched.size / 2}/6", accent = Tokens.Green)
+            GameChip("第 $level 关", "${matched.size / 2}/$pairs", accent = game.accent)
+            GameChip("分数", "$score")
+            GameChip("时间", "${(leftMs + 999) / 1000}s", alert = leftMs <= 10_000)
         },
-        overlay = if (over) {
-            {
-                GameOverCard(
-                    game = game,
-                    title = "菜单记全了",
-                    score = memoryScore(moves, elapsed),
-                    best = best,
-                    isNew = isNew,
-                    note = "$moves 步、${elapsed} 秒。步数越少、翻得越快，分越高。",
-                    onRetry = { reset() },
-                    onExit = onBack
-                )
+        overlay = when (phase) {
+            GamePhase.CLEAR -> {
+                {
+                    LevelClearCard(level = level, gained = clearGain, accent = game.accent) {
+                        level += 1
+                        deal(level)
+                    }
+                }
             }
-        } else null
-    ) {
-        if (running || over) {
-            MemoryBoard(
-                deck = deck,
-                flipped = flipped,
-                matched = matched,
-                accent = game.accent,
-                modifier = Modifier.weight(1f)
-            ) { tapCard(it) }
+            GamePhase.OVER -> {
+                {
+                    RunOverCard(
+                        game = game,
+                        title = if (leftMs <= 0) "时间到了" else "记不住了",
+                        score = score,
+                        level = level,
+                        bestScore = best,
+                        bestLevel = bestLevel,
+                        isNew = isNew,
+                        note = "第 $level 关 $moves 步收走 ${matched.size / 2} 对。",
+                        onRetry = { startRun() },
+                        onExit = onBack
+                    )
+                }
+            }
+            else -> null
         }
-
-        if (!running && !over) {
-            Spacer(Modifier.height(8.dp))
-            GameIntro(
-                game = game,
-                lines = listOf(
-                    "十二张牌扣着摆，六道菜各两张",
-                    "一次翻两张，一样就配上，不一样盖回去",
-                    "六对全配上就结束，步数和用时都算进分数"
-                ),
-                tip = "先随便翻两张记位置，再一对一对收。别急着点，看完再动。",
-                onStart = { reset() }
-            )
-        } else {
-            Spacer(Modifier.height(12.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                SecondaryButton(
-                    text = "重新洗牌",
-                    modifier = Modifier.fillMaxWidth(),
-                    tone = game.accent,
-                    height = 44.dp
-                ) { reset() }
+    ) {
+        if (phase == GamePhase.PLAY || phase == GamePhase.CLEAR) {
+            Column(Modifier.weight(1f)) {
+                TimeBar(leftMs = leftMs, totalMs = memoryConfig(level).second * 1000, accent = game.accent)
+                Spacer(Modifier.height(8.dp))
+                MemoryBoard(
+                    deck = deck,
+                    flipped = flipped,
+                    matched = matched,
+                    accent = game.accent,
+                    modifier = Modifier.weight(1f)
+                ) { tapCard(it) }
             }
-            Spacer(Modifier.height(18.dp))
+        }
+        if (phase == GamePhase.INTRO) {
+            LevelBanner(
+                level = 1,
+                goal = "${memoryConfig(1).first} 对牌 · ${memoryConfig(1).second} 秒",
+                accent = game.accent,
+                startLabel = "上菜",
+                onStart = { startRun() }
+            )
         }
     }
 }
 
-private fun memoryScore(moves: Int, elapsed: Int): Int {
-    val base = 60 - (moves - 6) * 3
-    val speed = 40 - elapsed
-    return (base.coerceAtLeast(15) + speed.coerceAtLeast(0))
+@Composable
+private fun TimeBar(leftMs: Int, totalMs: Int, accent: Color) {
+    val frac = (leftMs.toFloat() / totalMs.coerceAtLeast(1)).coerceIn(0f, 1f)
+    val urgent = leftMs <= 10_000
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(6.dp)
+            .clip(RoundedCornerShape(3.dp))
+            .background(Tokens.SurfaceDeep)
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth(frac)
+                .fillMaxHeight()
+                .clip(RoundedCornerShape(3.dp))
+                .background(if (urgent) Tokens.Red else accent)
+        )
+    }
 }
 
 @Composable
@@ -185,21 +250,33 @@ private fun MemoryBoard(
     modifier: Modifier = Modifier,
     onTap: (Int) -> Unit
 ) {
-    Box(modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.Center) {
-        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-            for (r in 0..2) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                    for (c in 0..3) {
-                        val i = r * 4 + c
-                        val pair = MENU_PAIRS[deck.getOrElse(i) { 0 }]
-                        MemoryCard(
-                            face = pair.first,
-                            name = pair.second,
-                            open = i in flipped || i in matched,
-                            done = i in matched,
-                            accent = accent,
-                            modifier = Modifier.weight(1f)
-                        ) { onTap(i) }
+    if (deck.isEmpty()) return
+    val cols = if (deck.size <= 6) 3 else 4
+    val rows = (deck.size + cols - 1) / cols
+    Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Column(
+            Modifier.fillMaxWidth(0.96f).aspectRatio(cols.toFloat() / rows * 0.92f),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            for (r in 0 until rows) {
+                Row(
+                    Modifier.weight(1f).fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    for (c in 0 until cols) {
+                        val i = r * cols + c
+                        if (i < deck.size) {
+                            val item = MENU_POOL[deck[i] % MENU_POOL.size]
+                            MemoryCard(
+                                item = item,
+                                open = i in flipped || i in matched,
+                                done = i in matched,
+                                accent = accent,
+                                modifier = Modifier.weight(1f).fillMaxHeight()
+                            ) { onTap(i) }
+                        } else {
+                            Spacer(Modifier.weight(1f))
+                        }
                     }
                 }
             }
@@ -209,56 +286,69 @@ private fun MemoryBoard(
 
 @Composable
 private fun MemoryCard(
-    face: String,
-    name: String,
+    item: MenuItem,
     open: Boolean,
     done: Boolean,
     accent: Color,
     modifier: Modifier = Modifier,
     onTap: () -> Unit
 ) {
-    val scale by animateFloatAsState(if (open) 1f else 0.985f, tween(120), label = "card")
+    val flip by animateFloatAsState(if (open) 180f else 0f, tween(230), label = "flip")
+    val lift by animateFloatAsState(if (done) 1f else 0.97f, tween(180), label = "lift")
     Box(
         modifier
-            .aspectRatio(0.74f)
-            .scale(scale)
+            .scale(lift)
             .clip(RoundedCornerShape(14.dp))
             .background(
                 when {
                     done -> Tokens.GreenSoft
                     open -> Color.White
-                    else -> Tokens.SurfaceDeep
+                    else -> Color(0xFFD9BE9E)
                 }
             )
             .border(
-                1.dp,
+                1.2.dp,
                 when {
-                    done -> Tokens.Green.copy(alpha = 0.35f)
-                    open -> accent.copy(alpha = 0.3f)
-                    else -> Tokens.Line
+                    done -> Tokens.Green.copy(alpha = 0.42f)
+                    open -> accent.copy(alpha = 0.34f)
+                    else -> Color(0xFFD3B997)
                 },
                 RoundedCornerShape(14.dp)
             )
             .clickable { onTap() },
         contentAlignment = Alignment.Center
     ) {
-        if (open) {
+        if (flip <= 90f) {
+            // 背面：压暗的菜牌，中间一个淡淡的「菜」
+            Box(
+                Modifier.fillMaxSize().padding(7.dp).clip(RoundedCornerShape(9.dp))
+                    .background(Color(0x1FFFFFFF))
+                    .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(9.dp))
+            )
+            Text("菜", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Tokens.InkFaint.copy(alpha = 0.62f))
+        } else {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(if (done) Tokens.Green.copy(alpha = 0.16f) else item.tint.copy(alpha = 0.16f))
+                        .padding(horizontal = 9.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        item.face,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (done) Tokens.Green else item.tint
+                    )
+                }
+                Spacer(Modifier.height(3.dp))
                 Text(
-                    face,
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = if (done) Tokens.Green else accent
-                )
-                Text(
-                    name,
+                    item.name,
                     fontSize = 8.5.sp,
-                    color = if (done) Tokens.Green else Tokens.InkFaint,
+                    color = if (done) Tokens.Green else Tokens.InkSoft,
                     maxLines = 1
                 )
             }
-        } else {
-            Text("菜", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Tokens.InkFaint.copy(alpha = 0.55f))
         }
     }
 }

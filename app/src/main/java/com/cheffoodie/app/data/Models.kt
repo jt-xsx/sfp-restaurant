@@ -253,11 +253,53 @@ data class Pantry(
     }
 }
 
+/** 厨房里一个人在某款小游戏上的最好成绩 */
+data class ArcadeScore(
+    val name: String = "",
+    val score: Int = 0,
+    val level: Int = 0,
+    val at: Long = 0
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("name", name)
+        .put("score", score)
+        .put("level", level)
+        .put("at", at)
+
+    companion object {
+        fun listFrom(o: JSONObject?): Map<String, List<ArcadeScore>> {
+            if (o == null) return emptyMap()
+            val out = LinkedHashMap<String, List<ArcadeScore>>()
+            val keys = o.keys()
+            while (keys.hasNext()) {
+                val game = keys.next()
+                val arr = o.optJSONArray(game) ?: continue
+                val list = ArrayList<ArcadeScore>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val e = arr.optJSONObject(i) ?: continue
+                    list.add(
+                        ArcadeScore(
+                            name = e.optString("name"),
+                            score = e.optInt("score"),
+                            level = e.optInt("level"),
+                            at = e.optLong("at")
+                        )
+                    )
+                }
+                out[game] = list
+            }
+            return out
+        }
+    }
+}
+
 data class KitchenState(
     val kitchen: Kitchen = Kitchen(),
     val dishes: List<Dish> = emptyList(),
     val orders: List<Order> = emptyList(),
     val pantry: Pantry = Pantry(),
+    /** 小游戏成绩：游戏 id → 榜上每人的最好成绩 */
+    val arcade: Map<String, List<ArcadeScore>> = emptyMap(),
     /** 聊天只回序号，内容走独立接口——避免 2 秒轮询反复刷聊天记录 */
     val chatSeq: Long = 0,
     val cook: Map<String, CookState> = emptyMap(),
