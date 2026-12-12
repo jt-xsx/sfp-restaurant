@@ -256,8 +256,6 @@ fun MeScreen(vm: AppViewModel) {
                         ) { Text("复制", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
                     }
                 }
-                Spacer(Modifier.height(6.dp))
-                Text("告诉他这一句，他就能进你的厨房点菜。", fontSize = 11.5.sp, color = Tokens.InkFaint)
             }
             Spacer(Modifier.height(18.dp))
         }
@@ -768,13 +766,6 @@ private fun UsageCard(vm: AppViewModel) {
             UsageRow("聊天条数", "${u.chatCount} 条（文件内保留 ${u.keptInFile}）")
             UsageRow("今日请求", "${u.requestsToday} 次")
             UsageRow("按当前节奏", "一年约 ${bytesText(u.estChatYearBytes)} 聊天")
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "这些是服务端自己的统计，不等于托管平台的真实配额。平台容量限制只能在部署面板里看。",
-                fontSize = 11.sp,
-                color = Tokens.InkFaint,
-                lineHeight = 16.sp
-            )
         }
     }
 }
@@ -869,8 +860,8 @@ private fun ReleaseCard(
                 )
             }
             Spacer(Modifier.width(10.dp))
-            Box {
-                SecondaryButton(text = "存配置", onClick = onSave)
+            Box(Modifier.width(92.dp)) {
+                SecondaryButton(text = "存配置", modifier = Modifier.fillMaxWidth(), onClick = onSave)
             }
         }
         Spacer(Modifier.height(10.dp))
