@@ -60,6 +60,10 @@ sealed interface Route {
 
 /** 菜单价格改版号：变了就按新版价重刷一遍种子菜 */
 private const val PRICE_VERSION = 2
+/** 菜单内容改版号：这一版给每间厨房补上四川家常菜 */
+private const val SICHUAN_VERSION = 3
+/** art 索引从这一号起是川菜插画 */
+private const val SICHUAN_ART_FROM = 15
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -271,6 +275,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * 注意：只能传 cloud.server 留空的 public 包，自用包里带着真实云端地址。
      */
     fun publishRelease(tag: String, title: String, notes: String, uri: android.net.Uri, fileName: String) {
+        // 正式包里没有这个入口，这里的短路是第二道门：就算哪天别处调到了，也发不出去
+        if (!com.cheffoodie.app.BuildConfig.DEBUG) {
+            releaseMsg = "正式版不发版"
+            return
+        }
         if (releaseBusy) return
         val token = store.loadGithubToken()
         if (token.isBlank()) { releaseMsg = "先在上面填访问令牌"; return }
@@ -319,6 +328,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         loadLocalChat()
         loadStoredPass()
         migratePrices()
+        migrateSichuan()
         seedPantryIfEmpty()
         startPolling()
     }
@@ -1704,7 +1714,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         Dish(name = "红烧牛腩", price = 22.0, category = "硬菜", desc = "牛腩焯水去腥，八角桂皮慢炖两小时，筷子一夹就断。", minutes = 60, art = 11),
         Dish(name = "土豆牛腩", price = 20.0, category = "硬菜", desc = "牛腩的汤全喂给了土豆，土豆比肉还抢手。", minutes = 55, art = 12),
         Dish(name = "豪华泡面", price = 7.0, category = "主食", desc = "面饼加蛋加火腿，汤底重新调过，深夜的救命菜。", minutes = 8, art = 13),
-        Dish(name = "蒜蓉炒青菜", price = 6.0, category = "小菜", desc = "当天的菜心，蒜末爆香，只放盐，脆绿不出水。", minutes = 8, art = 14)
+        Dish(name = "蒜蓉炒青菜", price = 6.0, category = "小菜", desc = "当天的菜心，蒜末爆香，只放盐，脆绿不出水。", minutes = 8, art = 14),
+        // —— 四川家常（art 15 起对应 DishArt 里的川菜插画） ——
+        Dish(name = "麻婆豆腐", price = 12.0, category = "小菜", desc = "牛肉末炒香，郫县豆瓣熬出红油，花椒面起锅前才撒，麻在后半段。", minutes = 12, art = 15),
+        Dish(name = "回锅肉", price = 20.0, category = "硬菜", desc = "二刀肉煮到七分熟，切薄片煸成灯盏窝，配蒜苗和豆瓣。", minutes = 20, art = 16),
+        Dish(name = "宫保鸡丁", price = 18.0, category = "硬菜", desc = "鸡腿肉切丁，干辣椒炝香，糖醋汁收得亮，花生米最后下。", minutes = 15, art = 17),
+        Dish(name = "水煮肉片", price = 24.0, category = "硬菜", desc = "里脊片薄，豆芽垫底，热油泼辣椒面，端上桌还在响。", minutes = 25, art = 18),
+        Dish(name = "鱼香肉丝", price = 16.0, category = "小菜", desc = "泡椒姜蒜糖醋调鱼香汁，肉丝木耳笋丝一起滑，最下饭。", minutes = 15, art = 19),
+        Dish(name = "夫妻肺片", price = 22.0, category = "凉菜", desc = "牛肉牛杂卤透切薄片，红油花椒面加花生碎，越嚼越香。", minutes = 10, art = 20),
+        Dish(name = "口水鸡", price = 18.0, category = "凉菜", desc = "整鸡浸熟过冰水，皮脆肉嫩，红油浇上去，光看就流口水。", minutes = 15, art = 21),
+        Dish(name = "酸菜鱼", price = 28.0, category = "硬菜", desc = "草鱼片薄，泡酸菜炒香熬汤，金汤微酸，鱼片只需烫十秒。", minutes = 30, art = 22),
+        Dish(name = "毛血旺", price = 26.0, category = "硬菜", desc = "鸭血毛肚黄喉一锅煮，红油厚汤，麻辣得实在。", minutes = 35, art = 23),
+        Dish(name = "干煸四季豆", price = 12.0, category = "小菜", desc = "四季豆煸到起皱，肉末干辣椒一起炒，焦香带脆。", minutes = 12, art = 24),
+        Dish(name = "蒜泥白肉", price = 16.0, category = "凉菜", desc = "后腿肉煮透切大薄片，蒜泥红油调汁淋上去，配黄瓜解腻。", minutes = 15, art = 25),
+        Dish(name = "粉蒸肉", price = 20.0, category = "硬菜", desc = "五花裹米粉，南瓜垫底，蒸到筷子一夹就散。", minutes = 40, art = 26),
+        Dish(name = "辣子鸡", price = 24.0, category = "硬菜", desc = "鸡块炸两遍，干辣椒花椒炒到满屋呛，辣椒里找鸡才香。", minutes = 25, art = 27),
+        Dish(name = "藤椒鸡", price = 20.0, category = "凉菜", desc = "青花椒出麻香，鸡片浸在清汤里，麻得清爽不燥。", minutes = 20, art = 28),
+        Dish(name = "豆花", price = 8.0, category = "小菜", desc = "胆水点的嫩豆花，配一碟红油蘸水，一勺一勺舀着吃。", minutes = 10, art = 29),
+        Dish(name = "担担面", price = 10.0, category = "主食", desc = "细面断生，肉臊炒酥，红油芝麻酱打底，拌开就香。", minutes = 8, art = 30),
+        Dish(name = "红油抄手", price = 12.0, category = "主食", desc = "薄皮包肉馅，红油蒜水铺底，一口一个。", minutes = 12, art = 31),
+        Dish(name = "泡椒凤爪", price = 10.0, category = "凉菜", desc = "凤爪煮断生泡进泡椒水，冰镇两小时，越啃越上头。", minutes = 5, art = 32),
+        Dish(name = "咸烧白", price = 20.0, category = "硬菜", desc = "五花肉炸皮上色，芽菜垫碗倒扣蒸，咸香化渣。", minutes = 45, art = 33),
+        Dish(name = "四川泡菜", price = 6.0, category = "小菜", desc = "泡萝卜豇豆红椒，盐水养着，酸脆解腻。", minutes = 5, art = 34)
     )
 
     /**
@@ -1735,6 +1766,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             pushEdits(dishIds = byId.keys) { c, k -> changed.all { c.pushDish(k, it) } }
         }
         store.menuVersion = PRICE_VERSION
+    }
+
+    /**
+     * 川菜扩容：老厨房也补齐这批四川家常菜。
+     * 按菜名判重 —— 厨师自己加过同名的就不补；已有菜的价格、描述一个都不动。
+     */
+    private fun migrateSichuan() {
+        if (store.menuVersion >= SICHUAN_VERSION) return
+        // 吃货那端没有菜单，别让它把版本号占掉，否则切回厨神就再也不会补了
+        if (role != Role.CHEF || dishes.isEmpty()) return
+        val have = dishes.map { it.name }.toSet()
+        val add = seedDishes().filter { it.art >= SICHUAN_ART_FROM && it.name !in have }
+        if (add.isNotEmpty()) {
+            dishes = dishes + add
+            store.saveDishes(dishes)
+            if (kitchen.code.isNotBlank()) {
+                pushEdits(dishIds = add.map { it.id }.toSet()) { c, k -> add.all { c.pushDish(k, it) } }
+            }
+        }
+        store.menuVersion = SICHUAN_VERSION
     }
 
     // 让购物车数量变化时刷新派生状态的观察点

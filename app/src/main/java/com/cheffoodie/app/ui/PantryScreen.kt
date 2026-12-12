@@ -23,6 +23,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,7 +33,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cheffoodie.app.AppViewModel
@@ -52,6 +52,15 @@ fun PantryScreen(vm: AppViewModel) {
     val isChef = vm.role == Role.CHEF
     val pantry = vm.pantry
     var draft by remember { mutableStateOf("") }
+    // 改库存后先别挪位置：手指刚离开，列表就跳走会点错下一行。
+    // 先冻结当前顺序，最后一次改动过 3 秒再按「没了 → 不多了 → 够用」重排。
+    var pinnedOrder by remember { mutableStateOf<List<String>>(emptyList()) }
+
+    LaunchedEffect(pantry.items.map { it.id to it.stock }, pinnedOrder.isEmpty()) {
+        if (pinnedOrder.isEmpty()) return@LaunchedEffect
+        kotlinx.coroutines.delay(3000)
+        pinnedOrder = emptyList()
+    }
 
     Column(Modifier.fillMaxSize().background(Tokens.Cream)) {
         AppTopBar(
@@ -105,13 +114,22 @@ fun PantryScreen(vm: AppViewModel) {
                     icon = { GlyphIcon(Glyph.List, Tokens.InkFaint, size = 40.dp, stroke = 1.4.dp) }
                 )
             } else {
-                val rows = pantry.items.sortedBy { stockRank(it.stock) }
+                val byStock = pantry.items.sortedBy { stockRank(it.stock) }
+                val rows = if (pinnedOrder.isEmpty()) byStock else {
+                    // 冻结期间：老条目守原位，新加的条目按库存排到后面
+                    val alive = pantry.items.associateBy { it.id }
+                    val kept = pinnedOrder.filter { alive.containsKey(it) }.mapNotNull { alive[it] }
+                    kept + byStock.filter { it.id !in pinnedOrder }
+                }
                 SoftCard(padding = 6.dp) {
                     rows.forEachIndexed { i, item ->
                         IngredientRow(
                             item = item,
                             editable = isChef,
-                            onCycle = { vm.cycleIngredient(item.id) },
+                            onCycle = {
+                                if (pinnedOrder.isEmpty()) pinnedOrder = rows.map { it.id }
+                                vm.cycleIngredient(item.id)
+                            },
                             onRemove = { vm.removeIngredient(item.id) }
                         )
                         if (i != rows.lastIndex) {
@@ -132,15 +150,6 @@ fun PantryScreen(vm: AppViewModel) {
                 PingCard(vm, pantry)
             }
 
-            Spacer(Modifier.height(18.dp))
-            Text(
-                if (isChef) "改完立刻同步，吃货那边能看到更新时间。"
-                else "你看到的这份，是厨神最后改动的那一版。",
-                fontSize = 11.5.sp,
-                color = Tokens.InkFaint,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth()
-            )
             Spacer(Modifier.height(28.dp))
         }
     }

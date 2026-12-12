@@ -40,10 +40,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -51,6 +49,7 @@ import androidx.compose.ui.unit.sp
 import com.cheffoodie.app.AppViewModel
 import com.cheffoodie.app.Route
 import com.cheffoodie.app.data.Role
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** 长按解锁开发者选项需要按住多久 */
 private const val HOLD_MS = 5000
@@ -101,9 +100,8 @@ fun MeScreen(vm: AppViewModel) {
         }
     }
     var serverDraft by remember { mutableStateOf(vm.serverUrl) }
-    // 开发者选项平时不露头：长按「退出厨房」满 5 秒才解锁，已经开着就一直显示
+    // 开发者选项平时不露头：按住底部那行版本信息满 5 秒才解锁，已经开着就一直显示
     var devUnlocked by remember { mutableStateOf(vm.devMode) }
-    val haptic = LocalHapticFeedback.current
     val clipboard = LocalClipboardManager.current
     val isChef = vm.role == Role.CHEF
 
@@ -415,27 +413,31 @@ fun MeScreen(vm: AppViewModel) {
                     onImport = { importLauncher.launch(arrayOf("*/*")) }
                 )
                 Spacer(Modifier.height(12.dp))
-                ReleaseCard(
-                    vm = vm,
-                    repo = repoDraft,
-                    onRepo = { repoDraft = it },
-                    token = tokenDraft,
-                    onToken = { tokenDraft = it },
-                    tag = tagDraft,
-                    onTag = { tagDraft = it },
-                    apkName = apkName,
-                    onPick = { apkPicker.launch(arrayOf("*/*")) },
-                    onSave = { vm.saveReleaseConfig(repoDraft, tokenDraft); tokenDraft = "" },
-                    onPublish = {
-                        val u = apkUri
-                        if (u == null) vm.releaseHint("先选一个 APK 文件")
-                        else {
-                            vm.saveReleaseConfig(repoDraft, tokenDraft)
-                            tokenDraft = ""
-                            vm.publishRelease(tagDraft, "sfp餐馆 $tagDraft", "手机上直接发的版本", u, apkName)
+                // 「填 PAT 直接发 GitHub Release」只留给 debug 包：
+                // 正式版用户用不到这块，而 token 存在手机上只是白白多一个风险面。
+                if (com.cheffoodie.app.BuildConfig.DEBUG) {
+                    ReleaseCard(
+                        vm = vm,
+                        repo = repoDraft,
+                        onRepo = { repoDraft = it },
+                        token = tokenDraft,
+                        onToken = { tokenDraft = it },
+                        tag = tagDraft,
+                        onTag = { tagDraft = it },
+                        apkName = apkName,
+                        onPick = { apkPicker.launch(arrayOf("*/*")) },
+                        onSave = { vm.saveReleaseConfig(repoDraft, tokenDraft); tokenDraft = "" },
+                        onPublish = {
+                            val u = apkUri
+                            if (u == null) vm.releaseHint("先选一个 APK 文件")
+                            else {
+                                vm.saveReleaseConfig(repoDraft, tokenDraft)
+                                tokenDraft = ""
+                                vm.publishRelease(tagDraft, "sfp餐馆 $tagDraft", "手机上直接发的版本", u, apkName)
+                            }
                         }
-                    }
-                )
+                    )
+                }
             }
         }
         Spacer(Modifier.height(9.dp))
@@ -452,13 +454,7 @@ fun MeScreen(vm: AppViewModel) {
             title = "退出厨房",
             sub = "回到角色选择，数据还在",
             trailing = { GlyphIcon(Glyph.Chevron, Tokens.InkFaint, size = 18.dp) },
-            onClick = { vm.backToRolePick() },
-            onHold = {
-                if (!devUnlocked) {
-                    devUnlocked = true
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                }
-            }
+            onClick = { vm.backToRolePick() }
         )
         Spacer(Modifier.height(9.dp))
         SettingRow(
@@ -475,7 +471,20 @@ fun MeScreen(vm: AppViewModel) {
             fontSize = 11.5.sp,
             color = Tokens.InkFaint,
             lineHeight = 18.sp,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                // 开发者选项的唯一入口：按住这行版本信息满 5 秒。
+                // 不给进度条、不给震动 —— 界面上不该有任何东西暗示这里能按。
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onPress = {
+                            // 按满 5 秒就解锁；中途松手 tryAwaitRelease 正常返回，什么也不发生。
+                            // 不用 delay + launch：这块的 receiver 不是 CoroutineScope，拿超时更干净。
+                            val held = withTimeoutOrNull(HOLD_MS.toLong()) { tryAwaitRelease() }
+                            if (held == null) devUnlocked = true
+                        }
+                    )
+                },
             textAlign = androidx.compose.ui.text.style.TextAlign.Center
         )
         Spacer(Modifier.height(40.dp))
@@ -784,13 +793,6 @@ private fun UsageRow(label: String, value: String) {
 private fun BackupCard(vm: AppViewModel, msg: String, onExport: () -> Unit, onImport: () -> Unit) {
     SoftCard(Modifier.fillMaxWidth(), padding = 14.dp, elevation = 0.dp, color = Color.White, borderColor = Tokens.Line) {
         Text("聊天备份", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = Tokens.Ink)
-        Spacer(Modifier.height(4.dp))
-        Text(
-            "先把聊天记录压缩，再用厨房口令加密，导出成一个文件。两台手机各存一份，云端丢了也能拼回来。",
-            fontSize = 11.5.sp,
-            color = Tokens.InkFaint,
-            lineHeight = 17.sp
-        )
         Spacer(Modifier.height(12.dp))
         Row {
             Box(Modifier.weight(1f)) {

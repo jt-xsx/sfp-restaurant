@@ -4,7 +4,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-val CATEGORIES = listOf("硬菜", "主食", "小菜", "汤羹", "饮品", "甜点")
+val CATEGORIES = listOf("硬菜", "主食", "小菜", "凉菜", "汤羹", "饮品", "甜点")
 
 fun clock(ts: Long): String = SimpleDateFormat("HH:mm", Locale.CHINA).format(Date(ts))
 

@@ -363,7 +363,7 @@ fun SetupScreen(vm: AppViewModel) {
         Spacer(Modifier.height(18.dp))
         if (isChef) {
             TipCard(
-                "开张后系统会放入 9 道示例菜，你可以改价格、换图、删掉重写。"
+                "开张后系统会放入 29 道示例菜，你可以改价格、换图、删掉重写。"
             )
             Spacer(Modifier.height(22.dp))
             Text("开张后你会拿到", style = MaterialTheme.typography.labelMedium, color = Tokens.InkFaint)
