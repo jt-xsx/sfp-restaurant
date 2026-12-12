@@ -59,8 +59,8 @@ private val MENU_POOL = listOf(
 private fun memoryConfig(level: Int): Pair<Int, Int> {
     val t = tuneOf(level)
     val pairs = (3 + t.tier).coerceAtMost(9)
-    // 牌越多越吃时间，但每加一对只补 5 秒，净压力还是上升
-    val secs = ((24 + pairs * 5) * t.margin).toInt().coerceAtLeast(24)
+    // 对数递增、时间递减：从 40 秒起每档少 2 秒，喘气关因 tier 回落自然多给一点
+    val secs = (40 - t.tier * 2).coerceAtLeast(24)
     return pairs to secs
 }
 

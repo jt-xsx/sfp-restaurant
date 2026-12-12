@@ -205,7 +205,7 @@ fun MeScreen(vm: AppViewModel) {
                         color = Tokens.Ink
                     )
                     Text(
-                        "厨房榜 · 四款",
+                        "厨房榜",
                         fontSize = 11.sp,
                         color = Tokens.InkFaint
                     )
