@@ -78,6 +78,7 @@ fun MenuMemoryScreen(
     var flipped by remember { mutableStateOf(listOf<Int>()) }
     var matched by remember { mutableStateOf(setOf<Int>()) }
     var moves by remember { mutableIntStateOf(0) }
+    var misses by remember { mutableIntStateOf(0) }
     var score by remember { mutableIntStateOf(0) }
     var levelScore by remember { mutableIntStateOf(0) }
     var chain by remember { mutableIntStateOf(0) }
@@ -96,6 +97,7 @@ fun MenuMemoryScreen(
         flipped = emptyList()
         matched = emptySet()
         moves = 0
+        misses = 0
         levelScore = 0
         chain = 0
         leftMs = memoryConfig(lv).second * 1000
@@ -125,8 +127,9 @@ fun MenuMemoryScreen(
         if (phase == GamePhase.PLAY && leftMs <= 0) finish()
     }
 
-    // 翻满两张就判一次
-    LaunchedEffect(flipped, deck) {
+    // 翻满两张就判一次；时间到之后不能再给已经翻开的牌加分
+    LaunchedEffect(flipped, deck, phase) {
+        if (phase != GamePhase.PLAY) return@LaunchedEffect
         if (flipped.size == 2) {
             delay(120)
             moves += 1
@@ -140,11 +143,19 @@ fun MenuMemoryScreen(
                 levelScore += add
                 flipped = emptyList()
                 if (matched.size == deck.size) {
-                    clearGain = "本关 ${levelScore} 分 · ${memoryConfig(level).first} 对全收"
+                    // 零失误额外奖 20 分：鼓励「记一遍就全对」而不是靠反复试
+                    val perfect = misses == 0
+                    if (perfect) {
+                        score += 20
+                        levelScore += 20
+                    }
+                    clearGain = "本关 ${levelScore} 分" + if (perfect) " · 一次过 +20" else ""
                     phase = GamePhase.CLEAR
                 }
             } else {
                 delay(700)
+                if (phase != GamePhase.PLAY) return@LaunchedEffect
+                misses += 1
                 chain = 0
                 flipped = emptyList()
             }
@@ -166,6 +177,7 @@ fun MenuMemoryScreen(
             GameChip("第 $level 关", "${matched.size / 2}/$pairs", accent = game.accent)
             GameChip("分数", "$score")
             GameChip("时间", "${(leftMs + 999) / 1000}s", alert = leftMs <= 10_000)
+            if (chain >= 2) GameChip("连对", "x$chain", accent = Tokens.Gold)
         },
         overlay = when (phase) {
             GamePhase.CLEAR -> {

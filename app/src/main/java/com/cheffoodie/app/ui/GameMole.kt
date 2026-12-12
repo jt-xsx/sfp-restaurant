@@ -85,6 +85,7 @@ fun TapGarlicScreen(
     var pepperHit by remember { mutableIntStateOf(0) }
     var goldHit by remember { mutableIntStateOf(0) }
     var leftMs by remember { mutableIntStateOf(30_000) }
+    var feverMs by remember { mutableIntStateOf(0) }
     var holes by remember { mutableStateOf(List(9) { Hole(0, 0) }) }
     var stampAt by remember { mutableStateOf(List(9) { 0 }) }
     var stampText by remember { mutableStateOf(List(9) { "" }) }
@@ -99,11 +100,12 @@ fun TapGarlicScreen(
 
     fun startRun() {
         level = 1; score = 0; levelScore = 0; combo = 0; maxCombo = 0
-        garlicHit = 0; pepperHit = 0; goldHit = 0
+        garlicHit = 0; pepperHit = 0; goldHit = 0; feverMs = 0
         isNew = false
         leftMs = moleConfig(1).first
         holes = List(9) { Hole(0, 0) }
         stampAt = List(9) { 0 }
+        stampText = List(9) { "" }
         runId += 1
         phase = GamePhase.PLAY
     }
@@ -111,8 +113,12 @@ fun TapGarlicScreen(
     fun startLevel(lv: Int) {
         level = lv
         levelScore = 0
+        feverMs = 0
         leftMs = moleConfig(lv).first
         holes = List(9) { Hole(0, 0) }
+        // 上一关没散掉的浮字别跟着进下一关
+        stampAt = List(9) { 0 }
+        stampText = List(9) { "" }
         runId += 1
         phase = GamePhase.PLAY
     }
@@ -137,6 +143,7 @@ fun TapGarlicScreen(
         while (leftMs > 0 && phase == GamePhase.PLAY) {
             delay(100)
             leftMs = (leftMs - 100).coerceAtLeast(0)
+            if (feverMs > 0) feverMs = (feverMs - 100).coerceAtLeast(0)
         }
         if (phase == GamePhase.PLAY && leftMs <= 0) {
             if (levelScore >= moleConfig(level).second) passLevel() else finish()
@@ -190,7 +197,8 @@ fun TapGarlicScreen(
             H_GARLIC -> {
                 garlicHit += 1
                 combo += 1
-                val add = 1 + if (combo % 5 == 0) 2 else 0
+                val base = 1 + if (combo % 5 == 0) 2 else 0
+                val add = base * if (feverMs > 0) 2 else 1
                 score += add
                 levelScore += add
                 stampText = stampText.toMutableList().also { it[i] = "+$add" }
@@ -207,6 +215,7 @@ fun TapGarlicScreen(
             H_PEPPER -> {
                 pepperHit += 1
                 combo = 0
+                feverMs = 0
                 score = (score - 3).coerceAtLeast(0)
                 levelScore = (levelScore - 3).coerceAtLeast(0)
                 stampText = stampText.toMutableList().also { it[i] = "-3" }
@@ -227,6 +236,8 @@ fun TapGarlicScreen(
             }
         }
         if (combo > maxCombo) maxCombo = combo
+        // 每连中 6 下进一次狂拍，双倍分；被辣椒打断就立刻停
+        if (h.kind != H_PEPPER && combo > 0 && combo % 6 == 0) feverMs = 6000
         if (levelScore >= moleConfig(level).second) passLevel()
     }
 
@@ -240,6 +251,7 @@ fun TapGarlicScreen(
             GameChip("分数", "$score")
             GameChip("剩余", "${(leftMs + 999) / 1000}s", alert = leftMs <= 8_000)
             Spacer(Modifier.weight(1f))
+            if (feverMs > 0) GameChip("狂拍", "${(feverMs + 999) / 1000}s", accent = Tokens.Gold)
             if (combo >= 3) {
                 Text(
                     "x$combo",
@@ -284,6 +296,7 @@ fun TapGarlicScreen(
                 holes = holes,
                 stampAt = stampAt,
                 stampText = stampText,
+                fever = feverMs > 0,
                 accent = game.accent,
                 modifier = Modifier.weight(1f)
             ) { tap(it) }
@@ -305,6 +318,7 @@ private fun MoleBoard(
     holes: List<Hole>,
     stampAt: List<Int>,
     stampText: List<String>,
+    fever: Boolean,
     accent: Color,
     modifier: Modifier = Modifier,
     onTap: (Int) -> Unit
@@ -333,6 +347,7 @@ private fun MoleBoard(
                             hole = holes[i],
                             stamp = stampAt[i],
                             stampText = stampText[i],
+                            fever = fever,
                             accent = accent,
                             modifier = Modifier.weight(1f)
                         ) { onTap(i) }
@@ -348,6 +363,7 @@ private fun MoleHole(
     hole: Hole,
     stamp: Int,
     stampText: String,
+    fever: Boolean,
     accent: Color,
     modifier: Modifier = Modifier,
     onTap: () -> Unit
@@ -386,7 +402,13 @@ private fun MoleHole(
                     .scale(if (peek) 0.62f else rise)
             ) {
                 when (hole.kind) {
-                    H_GARLIC -> GameArt(Modifier.fillMaxSize(), zoom = 1.18f) { u -> garlicArt(u, Face.CALM) }
+                    H_GARLIC -> GameArt(Modifier.fillMaxSize(), zoom = 1.18f) { u ->
+                        if (fever) drawCircle(
+                            Color(0x4DFFD34D), 44f * u,
+                            center = androidx.compose.ui.geometry.Offset(50f * u, 52f * u)
+                        )
+                        garlicArt(u, if (fever) Face.HAPPY else Face.CALM)
+                    }
                     H_GOLD -> {
                         GameArt(Modifier.fillMaxSize(), zoom = 1.18f) { u ->
                             drawCircle(Color(0x40FFD34D), 42f * u, center = androidx.compose.ui.geometry.Offset(50f * u, 52f * u))

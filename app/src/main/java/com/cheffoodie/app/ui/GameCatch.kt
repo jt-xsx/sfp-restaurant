@@ -57,6 +57,7 @@ private const val K_SLOW = 3
 private const val K_MAGNET = 4
 private const val K_BOMB = 5
 private const val K_CHILI = 6
+private const val K_RUSH = 7
 
 /** 每关要接多少单 */
 private fun catchGoal(level: Int): Int {
@@ -79,6 +80,7 @@ fun CatchOrderScreen(
     var level by remember { mutableIntStateOf(1) }
     var score by remember { mutableIntStateOf(0) }
     var caught by remember { mutableIntStateOf(0) }
+    var rushCaught by remember { mutableIntStateOf(0) }
     var lives by remember { mutableIntStateOf(catchLives(1)) }
     var combo by remember { mutableIntStateOf(0) }
     var maxCombo by remember { mutableIntStateOf(0) }
@@ -92,7 +94,7 @@ fun CatchOrderScreen(
     var flash by remember { mutableIntStateOf(0) }
 
     fun startRun() {
-        level = 1; score = 0; caught = 0; lives = catchLives(1); combo = 0; maxCombo = 0
+        level = 1; score = 0; caught = 0; rushCaught = 0; lives = catchLives(1); combo = 0; maxCombo = 0
         items = emptyList(); basketX = 0.5f; slowMs = 0; magnetMs = 0
         isNew = false
         runId += 1
@@ -100,7 +102,7 @@ fun CatchOrderScreen(
     }
 
     fun nextLevel(lv: Int) {
-        level = lv; caught = 0; combo = 0; lives = catchLives(lv)
+        level = lv; caught = 0; rushCaught = 0; combo = 0; lives = catchLives(lv)
         items = emptyList(); slowMs = 0; magnetMs = 0
         runId += 1
         phase = GamePhase.PLAY
@@ -132,10 +134,12 @@ fun CatchOrderScreen(
                 if (acc <= 0f) {
                     acc = (0.86f / (t.speed * t.density)).coerceIn(0.22f, 0.95f)
                     val kind = rollKind(level, t.tier, t.breath)
+                    val speed = (0.26f + t.tier * 0.032f + caught * 0.003f).coerceAtMost(0.70f)
                     items = items + Drop(
                         x = Random.nextFloat().coerceIn(0.1f, 0.9f),
                         y = 0f,
-                        vy = (0.26f + t.tier * 0.032f + caught * 0.003f).coerceAtMost(0.70f),
+                        // 急单掉得快，但接住给双倍分，值得冒险挪一下锅
+                        vy = if (kind == K_RUSH) (speed * 1.22f).coerceAtMost(0.88f) else speed,
                         kind = kind,
                         dish = Random.nextInt(4)
                     )
@@ -144,6 +148,7 @@ fun CatchOrderScreen(
                 val half = if (magnetMs > 0) 0.23f else 0.155f
                 val kept = ArrayList<Drop>(items.size)
                 var addCatch = 0
+                var addRush = 0
                 var addStar = 0
                 var lifeDelta = 0
                 var breakCombo = false
@@ -152,11 +157,12 @@ fun CatchOrderScreen(
                     if (ny >= 0.80f && d.y < 0.80f) {
                         val got = abs(d.x - basketX) <= half
                         if (!got) {
-                            // 没接住：只有订单和炸弹会掉命，道具漏了不罚
-                            if (d.kind == K_DISH) { lifeDelta -= 1; breakCombo = true }
+                            // 没接住：订单、急单和炸弹会掉命，道具漏了不罚
+                            if (d.kind == K_DISH || d.kind == K_RUSH) { lifeDelta -= 1; breakCombo = true }
                         } else {
                             when (d.kind) {
                                 K_DISH -> { addCatch += 1; breakCombo = false }
+                                K_RUSH -> { addCatch += 1; addRush += 1; breakCombo = false }
                                 K_STAR -> addStar += 8
                                 K_SHIELD -> lifeDelta += 1
                                 K_SLOW -> slowMs = 6000
@@ -174,9 +180,10 @@ fun CatchOrderScreen(
                     caught += addCatch
                     combo += addCatch
                     if (combo > maxCombo) maxCombo = combo
-                    // 连击每 4 单多给一分
-                    score += addCatch + addCatch * (combo / 4)
+                    // 连击每 4 单多给一分；急单每单再翻一倍
+                    score += addCatch + addCatch * (combo / 4) + addRush * 2
                 }
+                if (addRush > 0) rushCaught += addRush
                 if (addStar > 0) score += addStar
                 if (breakCombo) combo = 0
                 if (lifeDelta != 0) {
@@ -231,7 +238,8 @@ fun CatchOrderScreen(
                         bestScore = best,
                         bestLevel = bestLevel,
                         isNew = isNew,
-                        note = "最长连击 $maxCombo，这关接到 $caught 单。",
+                        note = "最长连击 $maxCombo，这关接到 $caught 单" +
+                            (if (rushCaught > 0) "（急单 $rushCaught）" else "") + "。",
                         onRetry = { startRun() },
                         onExit = onBack
                     )
@@ -262,7 +270,7 @@ fun CatchOrderScreen(
                 val h: Dp = maxHeight
                 // 掉落物
                 items.forEach { d ->
-                    val s = if (d.kind == K_DISH) 54.dp else 46.dp
+                    val s = if (d.kind == K_DISH || d.kind == K_RUSH) 54.dp else 46.dp
                     Box(
                         Modifier
                             .offset(x = w * d.x - s / 2, y = h * d.y.coerceAtMost(0.98f))
@@ -271,6 +279,10 @@ fun CatchOrderScreen(
                         GameArt(Modifier.fillMaxSize(), zoom = 1.3f) { u ->
                             when (d.kind) {
                                 K_DISH -> ticketArt(u, d.dish, Face.CALM)
+                                K_RUSH -> {
+                                    starArt(u, Color(0x66F5C542), r = 34f)
+                                    ticketArt(u, d.dish, Face.HAPPY)
+                                }
                                 K_STAR -> starArt(u, Color(0xFFF5C542))
                                 K_SHIELD, K_SLOW, K_MAGNET -> boostArt(u, d.kind - 1)
                                 K_BOMB -> bombArt(u)
@@ -355,6 +367,8 @@ private fun EffectPill(text: String, color: Color) {
 private fun rollKind(level: Int, tier: Int, breath: Boolean): Int {
     val r = Random.nextFloat()
     val boost = if (breath) 0.06f else 0f
+    // 第 2 关起偶尔来一单加急的：落得快、分数翻倍，喘气关更常见
+    if (level >= 2 && Random.nextFloat() < if (breath) 0.11f else 0.08f) return K_RUSH
     // 惩罚道具比奖励晚一步出现，先让玩家尝到甜头
     if (level >= 4) {
         val bomb = if (breath) 0.04f else 0.07f + (tier - 1) * 0.012f

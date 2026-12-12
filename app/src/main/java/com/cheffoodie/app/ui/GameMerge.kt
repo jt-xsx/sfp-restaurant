@@ -72,17 +72,31 @@ private val RARE_WORDS = mapOf(
  */
 private fun mergeGoal(level: Int): Int = 120 + tuneOf(level).tier * 120
 
-/** 把一行挤到左边并合并：返回结果行与本轮得分 */
-private fun mergeLine(vals: List<Int>): Pair<List<Int>, Int> {
+/** 一步的结果：新棋盘、得分、本步新合成的最高等级、合成次数 */
+private data class SlideResult(
+    val board: IntArray,
+    val gain: Int,
+    val topMade: Int,
+    val merges: Int
+)
+
+/** 把一行挤到左边并合并：只统计「这一步新合出来的」等级，不把老食材算成新奖励 */
+private data class LineResult(val cells: List<Int>, val gain: Int, val bestMade: Int, val merges: Int)
+
+private fun mergeLine(vals: List<Int>): LineResult {
     val nums = vals.filter { it > 0 }
     val out = ArrayList<Int>(4)
     var gain = 0
+    var bestMade = 0
+    var merges = 0
     var i = 0
     while (i < nums.size) {
         if (i + 1 < nums.size && nums[i] == nums[i + 1] && nums[i] < MAX_LEVEL) {
             val nv = nums[i] + 1
             out.add(nv)
             gain += (1 shl nv)
+            bestMade = max(bestMade, nv)
+            merges += 1
             i += 2
         } else {
             out.add(nums[i])
@@ -90,14 +104,15 @@ private fun mergeLine(vals: List<Int>): Pair<List<Int>, Int> {
         }
     }
     while (out.size < 4) out.add(0)
-    return out to gain
+    return LineResult(out, gain, bestMade, merges)
 }
 
 /** dir: 0 左 1 右 2 上 3 下 */
-private fun slide(board: IntArray, dir: Int): Triple<IntArray, Int, Int> {
+private fun slide(board: IntArray, dir: Int): SlideResult {
     val nb = IntArray(16)
     var gain = 0
-    var topMake = 0
+    var topMade = 0
+    var merges = 0
     for (i in 0..3) {
         val line = List(4) { j ->
             when (dir) {
@@ -107,19 +122,20 @@ private fun slide(board: IntArray, dir: Int): Triple<IntArray, Int, Int> {
                 else -> board[(3 - j) * 4 + i]
             }
         }
-        val (m, g) = mergeLine(line)
-        gain += g
-        topMake = max(topMake, m.maxOrNull() ?: 0)
+        val r = mergeLine(line)
+        gain += r.gain
+        topMade = max(topMade, r.bestMade)
+        merges += r.merges
         for (j in 0..3) {
             when (dir) {
-                0 -> nb[i * 4 + j] = m[j]
-                1 -> nb[i * 4 + (3 - j)] = m[j]
-                2 -> nb[j * 4 + i] = m[j]
-                else -> nb[(3 - j) * 4 + i] = m[j]
+                0 -> nb[i * 4 + j] = r.cells[j]
+                1 -> nb[i * 4 + (3 - j)] = r.cells[j]
+                2 -> nb[j * 4 + i] = r.cells[j]
+                else -> nb[(3 - j) * 4 + i] = r.cells[j]
             }
         }
     }
-    return Triple(nb, gain, topMake)
+    return SlideResult(nb, gain, topMade, merges)
 }
 
 private fun spawn(board: IntArray): Int {
@@ -159,7 +175,7 @@ fun MergePotScreen(
     var burstLevel by remember { mutableIntStateOf(0) }
     var burstToken by remember { mutableIntStateOf(0) }
     var clearGain by remember { mutableStateOf("") }
-    var gainPop by remember { mutableStateOf(0) }
+    var chainPop by remember { mutableIntStateOf(0) }
     // 达标但刚好合出稀有食材：等奖励演完再过关，别让结算卡把它盖住
     var pendingClear by remember { mutableStateOf(false) }
 
@@ -174,6 +190,7 @@ fun MergePotScreen(
     fun startRun() {
         score = 0; levelScore = 0; level = 1
         isNew = false
+        burstLevel = 0; chainPop = 0; pendingClear = false
         boardSetup()
         phase = GamePhase.PLAY
     }
@@ -181,33 +198,38 @@ fun MergePotScreen(
     fun nextLevel(lv: Int) {
         level = lv
         levelScore = 0
+        burstLevel = 0; chainPop = 0; pendingClear = false
         boardSetup()
         phase = GamePhase.PLAY
     }
 
     fun finish() {
+        pendingClear = false
         phase = GamePhase.OVER
         isNew = onRunOver(score, level)
     }
 
     fun play(dir: Int) {
         if (phase != GamePhase.PLAY) return
-        val (nb, gain, topMake) = slide(board, dir)
+        val r = slide(board, dir)
+        val nb = r.board
         if (nb.contentEquals(board)) return
         spawn(nb)
         board = nb
-        if (gain > 0) {
-            score += gain
-            levelScore += gain
-            gainPop += 1
+        // 一步里合多次给连锁分，鼓励「一排全清」而不是慢慢凑
+        val comboGain = if (r.merges >= 2) (r.merges - 1) * 4 else 0
+        if (r.gain > 0 || comboGain > 0) {
+            score += r.gain + comboGain
+            levelScore += r.gain + comboGain
+            if (r.merges >= 2) chainPop = r.merges
         }
-        // 合出稀有食材就放一场，越稀有越大
-        if (topMake >= 5) {
-            burstLevel = topMake
+        // 只有这一步真的新合出稀有食材才庆祝；盘子里已有的不再反复放烟花
+        if (r.topMade >= 5) {
+            burstLevel = r.topMade
             burstToken += 1
             when {
-                topMake >= MAX_LEVEL -> haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                topMake >= 7 -> haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                r.topMade >= MAX_LEVEL -> haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                r.topMade >= 7 -> haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             }
         }
         if (stuck(nb)) {
@@ -226,6 +248,13 @@ fun MergePotScreen(
         if (burstToken > 0) {
             delay(if (burstLevel >= MAX_LEVEL) 1600 else 1100)
             burstLevel = 0
+        }
+    }
+
+    LaunchedEffect(chainPop) {
+        if (chainPop > 0) {
+            delay(1100)
+            chainPop = 0
         }
     }
 
@@ -249,8 +278,8 @@ fun MergePotScreen(
             GameChip("分数", "$score")
             GameChip("最高", POT_LABELS[(topLevel(board) - 1).coerceIn(0, MAX_LEVEL - 1)])
             Spacer(Modifier.weight(1f))
-            if (gainPop > 0 && burstLevel == 0) {
-                Text("+", fontSize = 13.sp, color = game.accent, fontWeight = FontWeight.Bold)
+            if (chainPop >= 2 && burstLevel == 0) {
+                Text("连锁 x$chainPop", fontSize = 12.sp, color = game.accent, fontWeight = FontWeight.Bold)
             }
         },
         overlay = when (phase) {
